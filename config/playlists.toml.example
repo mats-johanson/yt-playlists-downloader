@@ -5,8 +5,10 @@
 tag = "[DJ]"
 
 [sources.youtube]
-# One-off extras for tracks not on Spotify. The playlist's own title becomes
-# the local folder name (sanitized).
+# Extras for tracks not on Spotify. The playlist's own title becomes the local
+# folder name (sanitized). Give it exactly the same title as a [DJ] Spotify
+# playlist (same capitals and spaces) to download into that folder: songs
+# already in the Spotify playlist are then skipped.
 playlists = [
     # "https://www.youtube.com/playlist?list=PLh4d96gc6mcbxnKnz2wmq52mIgaCIC9gR",
 ]

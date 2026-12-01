@@ -300,6 +300,7 @@ def _run(argv: list[str] | None, console: Console) -> int:
         output_root=config.OUTPUT_ROOT,
         debug_log=config.DEBUG_LOG,
         unmatched_log=config.UNMATCHED_LOG,
+        resolutions_log=config.RESOLUTIONS_LOG,
     )
     return 0
 

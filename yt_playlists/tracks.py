@@ -1,10 +1,14 @@
 """Typed track states.
 
+`YtCandidate`     — one YouTube video as a flat listing (search result or
+                    playlist entry) describes it.
 `UnresolvedTrack` — incoming from a source (Spotify with metadata, or YouTube
-                    with a direct video id).
+                    with a direct video).
 `ResolvedTrack`   — paired with a confirmed YouTube video id, optionally
                     carrying Spotify metadata to override yt-dlp's title parser.
 `Unmatched`       — Spotify track the matcher couldn't resolve; logged.
+`SkippedCopy`     — YouTube-playlist video left out because the same-named
+                    Spotify playlist already has that recording; logged.
 
 Distinct types so the matcher's signature is
 `UnresolvedTrack → ResolvedTrack | Unmatched`. No None-checks.
@@ -13,6 +17,27 @@ Distinct types so the matcher's signature is
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class YtCandidate:
+    """Flat listing fields: what `extract_flat` returns for a search result or
+    a playlist entry, without a per-video detail fetch."""
+
+    video_id: str
+    title: str
+    uploader: str | None = None
+    duration_s: float | None = None
+
+    @classmethod
+    def from_flat_entry(cls, entry: dict) -> YtCandidate:
+        duration = entry.get("duration")
+        return cls(
+            video_id=entry["id"],
+            title=entry.get("title") or "",
+            uploader=entry.get("uploader") or entry.get("channel"),
+            duration_s=float(duration) if duration is not None else None,
+        )
 
 
 @dataclass(frozen=True)
@@ -44,8 +69,9 @@ class UnresolvedTrack:
     """Awaiting matcher resolution (Spotify) or already-known YT video (YouTube)."""
 
     spotify: SpotifyTrackMeta | None = None    # set when source is Spotify
-    youtube_video_id: str | None = None        # set when source is YouTube-direct
-    youtube_title: str | None = None           # informational, from extract_flat
+    # Set when source is YouTube-direct. Title, uploader and length are what
+    # `matcher.is_same_recording` checks against the folder's Spotify songs.
+    youtube: YtCandidate | None = None
     # ISO-8601 added-to-playlist timestamp. For Spotify, surfaced via
     # SpotifyTrackMeta.added_at. For YT-direct tracks, synthesized from the
     # video's position in the playlist (later position → later date).
@@ -58,7 +84,7 @@ class UnresolvedTrack:
 
     @property
     def is_youtube_direct(self) -> bool:
-        return self.youtube_video_id is not None
+        return self.youtube is not None
 
 
 @dataclass(frozen=True)
@@ -81,16 +107,27 @@ class Unmatched:
     reason: str
 
 
+@dataclass(frozen=True)
+class SkippedCopy:
+    """YouTube-playlist video that is the same recording as a Spotify song in
+    the same folder; the Spotify song's own video is downloaded instead."""
+
+    video: YtCandidate
+    spotify: SpotifyTrackMeta
+
+
 @dataclass
 class PlannedFolder:
     """One local folder + everything we plan to (re)download into it.
 
-    folder_name : sanitized title — the actual directory name
-    archive_id  : stable identifier embedded in the archive filename so
-                  rename of the source playlist doesn't orphan
-    resolved    : the tracks we'll hand to yt-dlp
-    merge_note  : not None when multiple sources contributed to this folder;
-                  surfaced in dashboard / summary
+    folder_name    : sanitized title — the actual directory name
+    archive_id     : stable identifier embedded in the archive filename so
+                     rename of the source playlist doesn't orphan
+    resolved       : the tracks we'll hand to yt-dlp
+    merge_note     : not None when multiple sources contributed to this folder;
+                     surfaced in dashboard / summary
+    skipped_copies : YouTube-playlist videos left out as copies of the
+                     folder's Spotify songs; surfaced in summary + resolutions.log
     """
 
     folder_name: str
@@ -98,6 +135,7 @@ class PlannedFolder:
     resolved: list[ResolvedTrack] = field(default_factory=list)
     unmatched: list[Unmatched] = field(default_factory=list)
     merge_note: str | None = None
+    skipped_copies: list[SkippedCopy] = field(default_factory=list)
 
     def info_overrides(self) -> dict[str, dict]:
         """Build the per-video `info_dict` override map.

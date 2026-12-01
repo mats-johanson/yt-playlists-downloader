@@ -32,7 +32,7 @@ cp .env.example .env  # paste your SPOTIFY_CLIENT_ID
 ### Development
 
 ```bash
-# Unit tests (35 pure-function cases)
+# Unit tests (pure-function cases)
 uv run --extra dev pytest
 
 # Linter
@@ -60,7 +60,7 @@ uv run python diagnose_resolve.py
 
 1. **DISCOVER** — `sources/spotify_discover.py` walks `GET /me/playlists`, filters by `[DJ]` tag in description; `sources/youtube.py` extracts each URL in `playlists.toml[sources.youtube]`. Both yield `DiscoveredPlaylist` records.
 2. **RESOLVE** (Spotify only) — for each `SpotifyTrackMeta`: check `overrides.toml` → check `match_cache.json` → else `ytsearch5:` + score → pick winner OR log to `unmatched.txt`. Threading via `ThreadPoolExecutor(RESOLVE_PARALLEL=8)`. Resolutions cached.
-3. **PLAN** — `playlist_plan.plan()` groups results by sanitized folder name. Same-folder collisions (Spotify + YouTube target the same name) merge with an explicit `merge_note`. Dedup by `video_id`; Spotify-meta wins on conflicts.
+3. **PLAN** — `playlist_plan.plan()` groups results by sanitized folder name. Same-folder collisions (Spotify + YouTube target the same name — exact, case-sensitive) merge with an explicit `merge_note`. A YouTube video that `matcher.is_same_recording` says is one of the folder's Spotify songs is skipped (`PlannedFolder.skipped_copies`, `youtube-copy-skipped` in `logs/resolutions.log`, count in the summary); a Spotify song whose video is in `dead-videos.txt` doesn't count. The rule leans to keeping: a wrong skip loses a song, a wrong keep is a duplicate. Remaining dedup is by `video_id`; Spotify-meta wins on conflicts.
 4. **DOWNLOAD** — `downloader.Downloader` builds yt-dlp opts per playlist, including a `SpotifyMetadataPP` that mutates `info_dict` at `pre_process` time so Spotify-canonical artist/title/album/date flows through `FFmpegMetadata` into the final ID3 tags.
 5. **SUMMARY** — `summary.render_final_summary()` shows per-folder source breakdown, unmatched tracks (paste-ready for overrides), bot-block detection.
 
@@ -70,11 +70,11 @@ uv run python diagnose_resolve.py
 - `config.py` — paths, thresholds, ports, tag regex (CENTRALIZED — no other module hardcodes these)
 - `pipeline.py` — `Pipeline` class wraps the phase wiring
 - `playlist_plan.py` — `PlannedFolder` dataclass + `plan()` dedup+merge logic
-- `matcher.py` — pure `score(track, candidates)` + `resolve(track, search_fn)` I/O wrapper; spotDL-style signals
+- `matcher.py` — pure `score(track, candidates)` + `resolve(track, search_fn)` I/O wrapper; spotDL-style signals. Also `is_same_recording(track, candidate)`: the stricter "this YouTube-playlist video is that Spotify song" check: every core title word, no version word on one side only, and either the artist with length within `SAME_RECORDING_MAX_LENGTH_GAP_S`, or — for YouTube Music uploads that name no artist ("Release - Topic") — length within `SAME_RECORDING_TITLE_ONLY_MAX_GAP_S`
 - `yt_search.py` — `ytsearch5:` wrapper via yt-dlp with `extract_flat="in_playlist"` for performance
 - `match_cache.py` — JSON cache with `version` envelope + atomic incremental writes + full SpotifyTrackMeta snapshots
 - `overrides.py` — `spotify_overrides.toml` reader, checked BEFORE cache + matcher
-- `tracks.py` — `SpotifyTrackMeta`, `UnresolvedTrack`, `ResolvedTrack`, `Unmatched`, `PlannedFolder`
+- `tracks.py` — `YtCandidate` (+ `from_flat_entry`, shared by search and playlist scan), `SpotifyTrackMeta`, `UnresolvedTrack`, `ResolvedTrack`, `Unmatched`, `SkippedCopy`, `PlannedFolder`
 - `outcomes.py` — `OutcomeReason` (`DONE`/`EMPTY`/`BOT_BLOCKED`/`ERROR`), `PlaylistOutcome`
 - `archive.py` — `sanitize_name` (Windows-safe), `archive_path(<folder>__<id>.txt)` keyed by stable playlist ID
 - `unavailable.py` — `UnavailableTracker` (bot-block circuit-breaker + unavailable-videos log)
@@ -130,13 +130,15 @@ changes.
 - `OUTPUT_ROOT` env var overrides destination (default: `<repo parent>/Synced Music`).
 - `SPOTIFY_CLIENT_ID` env var (from `.env`) is required.
 - `SPOTIFY_REDIRECT_PORT` env var overrides default 8765 (must also update Spotify dev-app redirect URI to match).
-- All tunables (`MATCH_THRESHOLD`, `MATCH_ARTIST_MIN_SIMILARITY`, `MATCH_FORBIDDEN_TOKENS`, `RESOLVE_PARALLEL`, `DOWNLOAD_STAGGER_SECONDS`, etc.) centralized in `yt_playlists/config.py`.
+- All tunables (`MATCH_THRESHOLD`, `MATCH_ARTIST_MIN_SIMILARITY`, `MATCH_FORBIDDEN_TOKENS`, `SAME_RECORDING_MAX_LENGTH_GAP_S`, `SAME_RECORDING_TITLE_ONLY_MAX_GAP_S`, `SAME_RECORDING_VERSION_WORDS`, `RESOLVE_PARALLEL`, `DOWNLOAD_STAGGER_SECONDS`, etc.) centralized in `yt_playlists/config.py`.
 
 ## Common development tasks
 
 ### Tuning the matcher
 
 Score thresholds and signal weights are in `config.py`. The matcher's pure-function design means you can run `diagnose_resolve.py`, see the score distribution + per-track decisions in `logs/resolutions.log`, tweak a constant, blow away `logs/match_cache.json` (only if changing scoring weights — threshold changes don't invalidate cached matches), and re-run for a fast iteration loop.
+
+`MATCH_ARTIST_MIN_SIMILARITY` and `MATCH_FORBIDDEN_TOKENS` also feed `is_same_recording`, so changing them also changes which YouTube-playlist songs get skipped as copies. Nothing caches those decisions; they're re-made every run. `MATCH_THRESHOLD` and the scoring weights don't affect the skips.
 
 ### Adding a new dashboard mode
 

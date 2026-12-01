@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from yt_dlp import YoutubeDL
 
-from .matcher import YtCandidate
+from .tracks import YtCandidate
 from .unavailable import UnavailableTracker
 
 _SEARCH_OPTS = {
@@ -50,18 +50,8 @@ def youtube_search(
         return []
     if not info:
         return []
-    out: list[YtCandidate] = []
-    for entry in info.get("entries") or []:
-        if not entry or not entry.get("id"):
-            continue
-        out.append(
-            YtCandidate(
-                video_id=entry["id"],
-                title=entry.get("title") or "",
-                uploader=entry.get("uploader") or entry.get("channel"),
-                duration_s=(
-                    float(entry["duration"]) if entry.get("duration") is not None else None
-                ),
-            )
-        )
-    return out
+    return [
+        YtCandidate.from_flat_entry(entry)
+        for entry in info.get("entries") or []
+        if entry and entry.get("id")
+    ]

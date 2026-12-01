@@ -69,6 +69,11 @@ lists anything that scored too low. To pin a specific YouTube video for a track,
 "3n3Ppam7vgaVa1iaRUc9Lp" = "dQw4w9WgXcQ"
 ```
 
+The end-of-run summary also counts the YouTube-playlist songs that were skipped as already in the
+Spotify playlist; `logs/resolutions.log` lists each one (`youtube-copy-skipped`, with the Spotify
+track id and the skipped YouTube video id). If the file you got for that song is the wrong video,
+the same override line fixes it.
+
 ## Options
 
 ```
@@ -86,6 +91,11 @@ lists anything that scored too low. To pin a specific YouTube video for a track,
 - Want to add a YouTube playlist that isn't on Spotify, or use a tag other than `[DJ]`?
   `cp config/playlists.toml.example config/playlists.toml` and edit it. Optional — the tool
   runs fine without it.
+- A YouTube playlist with exactly the same name as a `[DJ]` Spotify playlist (same capitals and
+  spaces) downloads into the same folder. Its songs that are already in the Spotify playlist are
+  skipped, so you can add the extras — remixes, bootlegs, songs Spotify doesn't have — to the
+  YouTube playlist. When it isn't sure a video is the same recording (different length, or
+  "remix", "edit", "dub"… on only one side) it downloads it anyway.
 
 ## Troubleshooting
 
