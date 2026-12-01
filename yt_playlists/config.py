@@ -115,6 +115,13 @@ SAME_RECORDING_MAX_LENGTH_GAP_S = 10.0      # Measured 2026-12-01 over the 490 a
                                             # in logs/match_cache.json: 97% within 5 s of the
                                             # Spotify length, 98% within 10 s. Extended mixes and
                                             # radio edits differ by minutes.
+SAME_RECORDING_TITLE_ONLY_MAX_GAP_S = 2.0   # Same check without the artist. YouTube Music uploads
+                                            # list only the song title, on "Release - Topic" or
+                                            # label channels. Their real copies in the 2026-12-01
+                                            # run were all within 1.3 s (YouTube rounds to whole
+                                            # seconds); across all 239,610 pairs of different
+                                            # songs in the match cache, title + length within
+                                            # 3 s matched none at their real lengths.
 SAME_RECORDING_VERSION_WORDS = MATCH_FORBIDDEN_TOKENS + (
     # One of these (as a whole word) on only one side — YouTube title or Spotify
     # title — means a different version, even at the same length. A video-side

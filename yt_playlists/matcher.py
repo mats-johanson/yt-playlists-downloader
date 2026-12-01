@@ -176,20 +176,27 @@ def is_same_recording(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
     extended mix, bootleg or dub of the song passes. Here a wrong "yes" means
     a song the user added to a YouTube playlist never gets downloaded, so every
     signal must agree and anything unknown counts as "no".
+
+    The artist is the one signal that may be missing: YouTube Music uploads
+    name only the song, on channels like "Release - Topic". A near-exact
+    length then stands in for it.
     """
+    gap = _length_gap(track, candidate)
+    if gap is None or gap > config.SAME_RECORDING_MAX_LENGTH_GAP_S:
+        return False
+    if not _core_title_covered(track, candidate) or _version_words_differ(track, candidate):
+        return False
     return (
-        _lengths_agree(track, candidate)
-        and artist_similarity(track, candidate) >= config.MATCH_ARTIST_MIN_SIMILARITY
-        and _core_title_covered(track, candidate)
-        and not _version_words_differ(track, candidate)
+        gap <= config.SAME_RECORDING_TITLE_ONLY_MAX_GAP_S
+        or artist_similarity(track, candidate) >= config.MATCH_ARTIST_MIN_SIMILARITY
     )
 
 
-def _lengths_agree(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
+def _length_gap(track: SpotifyTrackMeta, candidate: YtCandidate) -> float | None:
+    """Seconds between the two lengths; None when either is unknown."""
     if candidate.duration_s is None or track.duration_s <= 0:
-        return False
-    gap = abs(candidate.duration_s - track.duration_s)
-    return gap <= config.SAME_RECORDING_MAX_LENGTH_GAP_S
+        return None
+    return abs(candidate.duration_s - track.duration_s)
 
 
 def _core_title_covered(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:

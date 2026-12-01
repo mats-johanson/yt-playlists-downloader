@@ -70,7 +70,7 @@ uv run python diagnose_resolve.py
 - `config.py` — paths, thresholds, ports, tag regex (CENTRALIZED — no other module hardcodes these)
 - `pipeline.py` — `Pipeline` class wraps the phase wiring
 - `playlist_plan.py` — `PlannedFolder` dataclass + `plan()` dedup+merge logic
-- `matcher.py` — pure `score(track, candidates)` + `resolve(track, search_fn)` I/O wrapper; spotDL-style signals. Also `is_same_recording(track, candidate)`: the stricter "this YouTube-playlist video is that Spotify song" check (length within `SAME_RECORDING_MAX_LENGTH_GAP_S`, artist, every core title word, no version word on one side only)
+- `matcher.py` — pure `score(track, candidates)` + `resolve(track, search_fn)` I/O wrapper; spotDL-style signals. Also `is_same_recording(track, candidate)`: the stricter "this YouTube-playlist video is that Spotify song" check: every core title word, no version word on one side only, and either the artist with length within `SAME_RECORDING_MAX_LENGTH_GAP_S`, or — for YouTube Music uploads that name no artist ("Release - Topic") — length within `SAME_RECORDING_TITLE_ONLY_MAX_GAP_S`
 - `yt_search.py` — `ytsearch5:` wrapper via yt-dlp with `extract_flat="in_playlist"` for performance
 - `match_cache.py` — JSON cache with `version` envelope + atomic incremental writes + full SpotifyTrackMeta snapshots
 - `overrides.py` — `spotify_overrides.toml` reader, checked BEFORE cache + matcher
@@ -130,7 +130,7 @@ changes.
 - `OUTPUT_ROOT` env var overrides destination (default: `<repo parent>/Synced Music`).
 - `SPOTIFY_CLIENT_ID` env var (from `.env`) is required.
 - `SPOTIFY_REDIRECT_PORT` env var overrides default 8765 (must also update Spotify dev-app redirect URI to match).
-- All tunables (`MATCH_THRESHOLD`, `MATCH_ARTIST_MIN_SIMILARITY`, `MATCH_FORBIDDEN_TOKENS`, `SAME_RECORDING_MAX_LENGTH_GAP_S`, `SAME_RECORDING_VERSION_WORDS`, `RESOLVE_PARALLEL`, `DOWNLOAD_STAGGER_SECONDS`, etc.) centralized in `yt_playlists/config.py`.
+- All tunables (`MATCH_THRESHOLD`, `MATCH_ARTIST_MIN_SIMILARITY`, `MATCH_FORBIDDEN_TOKENS`, `SAME_RECORDING_MAX_LENGTH_GAP_S`, `SAME_RECORDING_TITLE_ONLY_MAX_GAP_S`, `SAME_RECORDING_VERSION_WORDS`, `RESOLVE_PARALLEL`, `DOWNLOAD_STAGGER_SECONDS`, etc.) centralized in `yt_playlists/config.py`.
 
 ## Common development tasks
 

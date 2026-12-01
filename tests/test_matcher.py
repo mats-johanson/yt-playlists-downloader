@@ -164,6 +164,18 @@ def test_other_song_by_same_artist_is_not_the_same_recording():
     assert not is_same_recording(t, _video("Bicep - Opal", duration_s=270))
 
 
+def test_artistless_youtube_music_upload_with_near_exact_length_is_the_same_recording():
+    # Real entry from the user's Deep playlist: YouTube Music lists only the
+    # song title, and the channel names no artist.
+    t = _track(title="Infrasona", artist="GSSG", duration_ms=373_740)
+    assert is_same_recording(t, _video("Infrasona", uploader="Release - Topic", duration_s=374))
+
+
+def test_artistless_upload_needs_near_exact_length():
+    t = _track(title="Infrasona", artist="GSSG", duration_ms=373_740)
+    assert not is_same_recording(t, _video("Infrasona", uploader="Release - Topic", duration_s=380))
+
+
 def test_unknown_video_length_is_not_the_same_recording():
     t = _track()
     assert not is_same_recording(t, _video("Bicep - Glue", duration_s=None))
