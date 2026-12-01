@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import logging
 import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+from .run_log import event
+
+_log = logging.getLogger(__name__)
 
 # Parses yt-dlp error log lines like "[youtube] dQw4w9WgXcQ: Video unavailable".
 # This is yt-dlp's user-facing log format and has been stable through the
@@ -52,19 +57,16 @@ class UnavailableTracker:
 
     Two layers of state:
       - **Per-run** (`_entries`, `_bot_blocked`): cleared by `reset_run_state()`
-        at the start of each run; drives the summary report.
+        at the start of each run; drives the summary report and the
+        downloader's cache eviction. Each entry is also an `unavailable` line
+        in the run log.
       - **Persistent** (`_dead_ids` + `dead_videos_file`): survives across runs.
         Once a video lands here, `is_known_dead()` returns True forever, and the
         downloader refuses to attempt re-downloading it. Cleared only by the
         user editing the file.
     """
 
-    def __init__(
-        self,
-        log_path: Path,
-        dead_videos_file: Path | None = None,
-    ):
-        self.log_path = log_path
+    def __init__(self, *, dead_videos_file: Path | None = None):
         self.dead_videos_file = dead_videos_file
         self._lock = threading.Lock()
         self._entries: list[UnavailableVideo] = []
@@ -84,18 +86,10 @@ class UnavailableTracker:
             return set()
 
     def reset_run_state(self) -> None:
-        """Truncate the per-run log + clear per-run in-memory state.
-
-        Does NOT touch the persistent dead-video ledger.
-        """
-        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        """Clear per-run state. Does NOT touch the persistent dead-video ledger."""
         with self._lock:
             self._entries.clear()
             self._bot_blocked.clear()
-            self.log_path.write_text("", encoding="utf-8")
-
-    # Kept for backwards compat with existing callers.
-    reset = reset_run_state
 
     def is_known_dead(self, video_id: str) -> bool:
         with self._lock:
@@ -120,8 +114,7 @@ class UnavailableTracker:
         )
         with self._lock:
             self._entries.append(entry)
-            with self.log_path.open("a", encoding="utf-8") as f:
-                f.write(f"{entry.playlist}|{entry.url}\n")
+        event(_log, "unavailable", level=logging.WARNING, folder=playlist, video=video_id)
 
         if self._is_permanent(message):
             self._mark_dead(video_id)
@@ -136,6 +129,7 @@ class UnavailableTracker:
                 self.dead_videos_file.parent.mkdir(parents=True, exist_ok=True)
                 with self.dead_videos_file.open("a", encoding="utf-8") as f:
                     f.write(f"{video_id}\n")
+        event(_log, "marked-dead", level=logging.WARNING, video=video_id, ledger=self.dead_videos_file)
 
     @staticmethod
     def _is_permanent(message: str) -> bool:

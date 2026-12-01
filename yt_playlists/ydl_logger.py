@@ -1,36 +1,64 @@
+"""yt-dlp's logger interface, writing to the run log.
+
+Every yt-dlp message becomes a `ytdlp` event tagged with what it concerns:
+the folder (or search query) and, when the message names a video, that video
+and the Spotify song it was picked for — so one grep on a Spotify id shows
+why its download failed.
+"""
+
 from __future__ import annotations
 
-from datetime import datetime
-from pathlib import Path
-from threading import Lock
+import logging
+import re
+from collections.abc import Callable
+
+from .run_log import event
+
+_log = logging.getLogger(__name__)
+
+# yt-dlp's message prefix for a video: "[youtube] dQw4w9WgXcQ: ...". A log
+# string, not an API; unavailable.py parses the same shape.
+_VIDEO_ID_RE = re.compile(r"\[youtube\]\s+([A-Za-z0-9_-]{6,}):")
 
 
 class YDLLogger:
-    """Custom yt-dlp logger that funnels output to the debug log and an error sink."""
-
-    _file_lock = Lock()
-
-    def __init__(self, playlist: str, debug_log: Path, on_error):
-        self._playlist = playlist
-        self._debug_log = debug_log
+    def __init__(
+        self,
+        context: str,
+        *,
+        on_error: Callable[[str, str], None] | None = None,
+        spotify_by_video: dict[str, str] | None = None,
+    ):
+        """context: the folder being downloaded, or what is being searched.
+        on_error: also told about every error (the unavailable-video tracker).
+        spotify_by_video: video id → Spotify track id, for tagging lines."""
+        self._context = context
         self._on_error = on_error
+        self._spotify_by_video = spotify_by_video or {}
 
     def debug(self, msg: str) -> None:
+        # yt-dlp routes its ordinary screen output through debug() as well;
+        # only its "[debug]" lines are verbose detail worth keeping.
         if msg.startswith("[debug]"):
-            self._write(msg)
+            self._write(logging.DEBUG, msg)
 
     def info(self, msg: str) -> None:
         if msg.startswith("[debug]"):
-            self._write(msg)
+            self._write(logging.DEBUG, msg)
 
     def warning(self, msg: str) -> None:
-        self._write(f"WARN [{self._playlist}] {msg}")
+        self._write(logging.WARNING, msg)
 
     def error(self, msg: str) -> None:
-        self._write(f"ERROR [{self._playlist}] {msg}")
-        self._on_error(self._playlist, msg)
+        self._write(logging.ERROR, msg)
+        if self._on_error is not None:
+            self._on_error(self._context, msg)
 
-    def _write(self, line: str) -> None:
-        stamped = f"[{datetime.now():%H:%M:%S}] {line}\n"
-        with self._file_lock, self._debug_log.open("a", encoding="utf-8") as f:
-            f.write(stamped)
+    def _write(self, level: int, msg: str) -> None:
+        about: dict[str, str] = {}
+        match = _VIDEO_ID_RE.search(msg)
+        if match:
+            about["video"] = match.group(1)
+            if spotify := self._spotify_by_video.get(match.group(1)):
+                about["spotify"] = spotify
+        event(_log, "ytdlp", level=level, context=self._context, **about, msg=msg)

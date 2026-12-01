@@ -70,9 +70,29 @@ lists anything that scored too low. To pin a specific YouTube video for a track,
 ```
 
 The end-of-run summary also counts the YouTube-playlist songs that were skipped as already in the
-Spotify playlist; `logs/resolutions.log` lists each one (`youtube-copy-skipped`, with the Spotify
-track id and the skipped YouTube video id). If the file you got for that song is the wrong video,
-the same override line fixes it.
+Spotify playlist; the log lists each one as a `copy-skipped` line, with the Spotify track id and
+the skipped YouTube video id. If the file you got for that song is the wrong video, the same
+override line fixes it.
+
+## The log
+
+Every run appends to `logs/yt-playlists.log`: one line per thing that happened, each starting with
+the time, the run's id and what happened. The summary at the end of a run prints the command
+that shows just that run. To find something across runs, search the file:
+
+```bash
+grep 'run=20261201-220305 ' logs/yt-playlists.log      # everything one run did
+grep -E 'scanned|not-tagged' logs/yt-playlists.log | grep 'Tribal'   # was Tribal read?
+grep '3n3Ppam7vgaVa1iaRUc9Lp' logs/yt-playlists.log    # one Spotify song: matched, downloaded, failed?
+grep 'Opal' logs/yt-playlists.log                      # any song, playlist or file by name
+grep -E ' (WARNING|ERROR) ' logs/yt-playlists.log      # what went wrong
+```
+
+Line types: `scanned` / `not-tagged` (playlists read), `resolved` (a Spotify song matched to a
+video, or not), `planned` and `copy-skipped` (what each folder will get), `download-queued`,
+`downloaded`, `download-skipped`, `unavailable`, `playlist-finished`, `ytdlp` (YouTube's own
+messages), `run-started` / `run-finished`. When the file reaches 10 MB the next run starts a fresh
+one; the last three old ones are kept as `yt-playlists.log.1` … `.3`.
 
 ## Options
 
@@ -83,7 +103,7 @@ the same override line fixes it.
 | Flag | Effect |
 |---|---|
 | `--no-dashboard` | Single-line progress instead of the multi-bar view |
-| `--debug` | Verbose yt-dlp output to `logs/debug.log` |
+| `--debug` | Also write yt-dlp's verbose output to `logs/yt-playlists.log` |
 | `--logout` | Forget the Spotify login (re-auth on next run) |
 | `--clean-orphans` | Reset download history for folders you've deleted |
 
@@ -105,6 +125,7 @@ the same override line fixes it.
 | **"Port 8765 in use"** | Set `SPOTIFY_REDIRECT_PORT=8766` in `.env` **and** update the Redirect URI in your Spotify app to match. |
 | **Login refused / expired** | `./download_playlists.sh --logout`, then run again. |
 | **403 / "Sign in to confirm"** | Confirm `deno` is installed and on your `PATH`. |
+| **A playlist isn't downloading** | `grep -E 'scanned\|not-tagged\|scan-failed' logs/yt-playlists.log \| grep '<name>'`. No `scanned` line in the last run: on Spotify it lost its `[DJ]` tag (`not-tagged`); on YouTube the link couldn't be read (`scan-failed` says why). |
 
 ## For developers
 

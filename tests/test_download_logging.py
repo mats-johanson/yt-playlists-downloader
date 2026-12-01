@@ -1,0 +1,99 @@
+"""What the download phase writes to the run log."""
+
+from pathlib import Path
+
+import pytest
+
+from yt_playlists import run_log
+from yt_playlists.downloader import Downloader, SavedFiles, _move_downloads
+from yt_playlists.tracks import PlannedFolder, ResolvedTrack, SpotifyTrackMeta
+from yt_playlists.unavailable import UnavailableTracker
+from yt_playlists.ydl_logger import YDLLogger
+
+
+@pytest.fixture
+def log_lines(tmp_path):
+    path = tmp_path / "run.log"
+    run_log.configure(path, run_id="r1", verbose=False)
+    yield lambda: [line.split(" ", 3)[3] for line in path.read_text(encoding="utf-8").splitlines()]
+    run_log.shutdown()
+
+
+def _meta(sid):
+    return SpotifyTrackMeta(spotify_id=sid, title="T", artist="A", album="", duration_ms=1, explicit=False)
+
+
+def test_ytdlp_error_names_video_and_spotify_song_and_reaches_tracker(log_lines):
+    errors = []
+    logger = YDLLogger("Deep", on_error=lambda ctx, msg: errors.append((ctx, msg)),
+                       spotify_by_video={"abc123XYZ": "sp1"})
+    logger.error("ERROR: [youtube] abc123XYZ: Video unavailable")
+    assert log_lines() == [
+        'ERROR ytdlp context=Deep video=abc123XYZ spotify=sp1 msg="ERROR: [youtube] abc123XYZ: Video unavailable"'
+    ]
+    assert errors == [("Deep", "ERROR: [youtube] abc123XYZ: Video unavailable")]
+
+
+def test_ytdlp_screen_chatter_is_dropped_and_debug_needs_verbose(log_lines):
+    logger = YDLLogger("Deep")
+    logger.debug("[youtube] abc123XYZ: Downloading webpage")
+    logger.debug("[debug] Command-line config: []")
+    assert log_lines() == []
+
+
+def test_saved_files_maps_finished_mp3_to_its_video():
+    saved = SavedFiles()
+    saved({"status": "started", "postprocessor": "MoveFiles", "info_dict": {"filepath": "/t/a.mp3", "id": "x"}})
+    saved({"status": "finished", "postprocessor": "FFmpegExtractAudio",
+           "info_dict": {"filepath": "/t/b.mp3", "id": "y"}})
+    saved({"status": "finished", "postprocessor": "MoveFiles", "info_dict": {"filepath": "/t/c.mp3", "id": "z"}})
+    assert saved.video_for(Path("/elsewhere/c.mp3")) == "z"
+    assert saved.video_for(Path("/t/a.mp3")) is None
+    assert saved.video_for(Path("/t/b.mp3")) is None
+
+
+def test_move_reports_final_name_after_collision(tmp_path):
+    temp, dest = tmp_path / "temp", tmp_path / "Deep"
+    temp.mkdir()
+    dest.mkdir()
+    (temp / "A - T.mp3").write_bytes(b"new")
+    (dest / "A - T.mp3").write_bytes(b"old")
+    assert _move_downloads(temp, dest) == [(temp / "A - T.mp3", dest / "A - T (2).mp3")]
+
+
+def test_queue_logs_known_dead_skips_and_counts(tmp_path, log_lines):
+    dead = tmp_path / "dead.txt"
+    dead.write_text("dead1\n", encoding="utf-8")
+    folder = PlannedFolder(
+        folder_name="Deep",
+        archive_id="spotify:x",
+        resolved=[
+            ResolvedTrack("old1", spotify=_meta("sp-old")),
+            ResolvedTrack("dead1", spotify=_meta("sp-dead")),
+            ResolvedTrack("new1", spotify=None),
+        ],
+    )
+    downloader = Downloader(
+        archives_dir=tmp_path / "archives", output_root=tmp_path / "out", dashboard=None,
+        unavailable=UnavailableTracker(dead_videos_file=dead), cache=None,
+    )
+    archive = downloader._archive_for(folder)
+    archive.parent.mkdir(parents=True)
+    archive.write_text("youtube old1\n", encoding="utf-8")
+
+    assert downloader._queue(folder) == ["new1"]
+    assert log_lines() == [
+        "INFO download-skipped folder=Deep video=dead1 spotify=sp-dead reason=known-dead",
+        "INFO download-queued folder=Deep new=1 already_downloaded=1 known_dead=1",
+    ]
+
+
+def test_debug_lines_written_when_verbose(tmp_path):
+    path = tmp_path / "run.log"
+    run_log.configure(path, run_id="r1", verbose=True)
+    try:
+        YDLLogger("Deep").debug("[debug] yt-dlp version x")
+        [line] = path.read_text(encoding="utf-8").splitlines()
+        assert line.split(" ", 3)[3] == 'DEBUG ytdlp context=Deep msg="[debug] yt-dlp version x"'
+    finally:
+        run_log.shutdown()

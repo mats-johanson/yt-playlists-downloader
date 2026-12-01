@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import datetime as _dt
+import logging
 
 from yt_dlp import YoutubeDL
 
 from ..archive import sanitize_name
+from ..run_log import event
 from ..tracks import UnresolvedTrack, YtCandidate
+from ..ydl_logger import YDLLogger
 from . import DiscoveredPlaylist
+
+_log = logging.getLogger(__name__)
 
 _SCAN_OPTS = {
     "extract_flat": True,
     "quiet": True,
-    "no_warnings": True,
+    "color": "never",          # messages go to the run log, not a terminal
     "force_ipv4": True,
     "skip_download": True,
 }
@@ -52,11 +57,13 @@ class YouTubeSource:
 
     def _scan_one(self, url: str) -> DiscoveredPlaylist | None:
         try:
-            with YoutubeDL(_SCAN_OPTS) as ydl:
+            with YoutubeDL({**_SCAN_OPTS, "logger": YDLLogger(url)}) as ydl:
                 info = ydl.extract_info(url, download=False)
-        except Exception:
+        except Exception as e:  # noqa: BLE001 — one unreadable playlist mustn't stop the run
+            event(_log, "scan-failed", level=logging.WARNING, source="youtube", url=url, error=str(e))
             return None
         if not info:
+            event(_log, "scan-failed", level=logging.WARNING, source="youtube", url=url, error="no playlist info")
             return None
         title = info.get("title") or "Unknown Playlist"
         pl_id = info.get("id") or url  # fall back to URL as id
@@ -64,6 +71,7 @@ class YouTubeSource:
             e for e in (info.get("entries") or [])
             if e and e.get("id")
         ]
+        event(_log, "scanned", source="youtube", playlist=title, songs=len(entries), id=f"youtube:{pl_id}")
         if not entries:
             return None
         total = len(entries)

@@ -15,6 +15,7 @@ Reused largely from v1; the changes are:
 
 from __future__ import annotations
 
+import logging
 import shutil
 import tempfile
 import time
@@ -31,9 +32,12 @@ from .dashboard import Dashboard, PlaylistTaskHandle
 from .match_cache import MatchCache
 from .outcomes import OutcomeReason, PlaylistOutcome
 from .postprocessors.spotify_metadata import MetadataPP
+from .run_log import event
 from .tracks import PlannedFolder
 from .unavailable import UnavailableTracker
 from .ydl_logger import YDLLogger
+
+_log = logging.getLogger(__name__)
 
 
 class SongCounter:
@@ -88,12 +92,36 @@ class ProgressForwarder:
                 )
 
 
+class SavedFiles:
+    """yt-dlp postprocessor hook: which video each finished MP3 came from.
+
+    The progress hook's "finished" fires when the raw download ends, before
+    conversion, tagging and cover art. yt-dlp's MoveFiles step runs last, so
+    when it finishes the MP3 in the temp folder is complete. Keyed by file
+    name: each folder downloads into its own temp folder.
+    """
+
+    def __init__(self) -> None:
+        self._video_by_name: dict[str, str] = {}
+
+    def __call__(self, d: dict) -> None:
+        if d.get("status") != "finished" or d.get("postprocessor") != "MoveFiles":
+            return
+        info = d.get("info_dict") or {}
+        if info.get("filepath") and info.get("id"):
+            self._video_by_name[Path(info["filepath"]).name] = info["id"]
+
+    def video_for(self, path: Path) -> str | None:
+        return self._video_by_name.get(path.name)
+
+
 def _build_ydl_opts(
     *,
     archive: Path,
     out_tmpl: str,
     logger: YDLLogger,
     progress_hook,
+    saved_files: SavedFiles,
     match_filter,
     debug: bool,
 ) -> dict:
@@ -120,7 +148,7 @@ def _build_ydl_opts(
         "extractor_retries": 0,
         # Stay polite — these three keep our request rate well under YouTube's
         # per-IP ceiling so we don't earn a soft block (which then escalates
-        # into the 403 storm we just diagnosed in logs/debug.log on 14:11).
+        # into the 403 storm we once diagnosed from the yt-dlp log).
         # sleep_interval_requests: per-HTTP-call jitter (page fetch, player
         #   script fetch, fragment).
         # sleep_interval / max_sleep_interval: random 1–3 s between videos
@@ -145,10 +173,11 @@ def _build_ydl_opts(
         "outtmpl": out_tmpl,
         "ignoreerrors": "only_download",
         "quiet": True,
-        "no_warnings": True,
+        "color": "never",          # messages go to the run log, not a terminal
         "noprogress": True,
         "logger": logger,
         "progress_hooks": [progress_hook],
+        "postprocessor_hooks": [saved_files],
         "match_filter": match_filter,
         "verbose": debug,
     }
@@ -167,12 +196,17 @@ def _next_available_name(dest: Path) -> Path:
         i += 1
 
 
-def _move_downloads(temp_dir: Path, dest_dir: Path) -> None:
+def _move_downloads(temp_dir: Path, dest_dir: Path) -> list[tuple[Path, Path]]:
+    """Move finished MP3s into `dest_dir`; return (temp path, final path) pairs."""
     if not temp_dir.is_dir():
-        return
+        return []
     dest_dir.mkdir(parents=True, exist_ok=True)
+    moved = []
     for path in temp_dir.rglob("*.mp3"):
-        shutil.move(str(path), str(_next_available_name(dest_dir / path.name)))
+        dest = _next_available_name(dest_dir / path.name)
+        shutil.move(str(path), str(dest))
+        moved.append((path, dest))
+    return moved
 
 
 @dataclass
@@ -180,6 +214,7 @@ class _Workspace:
     archive: Path
     temp_root: Path
     out_tmpl: str
+    saved_files: SavedFiles
 
 
 class Downloader:
@@ -191,7 +226,6 @@ class Downloader:
         dashboard: Dashboard,
         unavailable: UnavailableTracker,
         cache: MatchCache,
-        debug_log: Path,
         debug: bool = False,
     ):
         self._archives_dir = archives_dir
@@ -199,14 +233,19 @@ class Downloader:
         self._dashboard = dashboard
         self._unavailable = unavailable
         self._cache = cache
-        self._debug_log = debug_log
         self._debug = debug
 
-    def _make_bot_block_filter(self):
+    def _make_bot_block_filter(self, folder: PlannedFolder):
         unavailable = self._unavailable
+        spotify_by_video = folder.spotify_id_by_video()
 
         def filt(info_dict, *, incomplete=False):
             if unavailable.any_bot_blocked():
+                video = info_dict.get("id")
+                event(
+                    _log, "download-skipped", folder=folder.folder_name,
+                    video=video, spotify=spotify_by_video.get(video), reason="bot-block",
+                )
                 return "skipping — bot-block already triggered in this run"
             return None
 
@@ -221,7 +260,10 @@ class Downloader:
             temp_root / "%(artist&{} - |)s%(title).100s.%(ext)s"
         )
         return _Workspace(
-            archive=self._archive_for(folder), temp_root=temp_root, out_tmpl=out_tmpl
+            archive=self._archive_for(folder),
+            temp_root=temp_root,
+            out_tmpl=out_tmpl,
+            saved_files=SavedFiles(),
         )
 
     def _run_ydl(
@@ -231,7 +273,11 @@ class Downloader:
         forwarder: ProgressForwarder,
         video_ids: list[str],
     ) -> OutcomeReason | None:
-        logger = YDLLogger(folder.folder_name, self._debug_log, self._unavailable.record_error)
+        logger = YDLLogger(
+            folder.folder_name,
+            on_error=self._unavailable.record_error,
+            spotify_by_video=folder.spotify_id_by_video(),
+        )
 
         # Generic info_dict overrides — the planning layer already translated
         # whatever the upstream source had (Spotify, MusicBrainz, hand pin) into
@@ -243,7 +289,8 @@ class Downloader:
             out_tmpl=workspace.out_tmpl,
             logger=logger,
             progress_hook=forwarder,
-            match_filter=self._make_bot_block_filter(),
+            saved_files=workspace.saved_files,
+            match_filter=self._make_bot_block_filter(folder),
             debug=self._debug,
         )
 
@@ -262,18 +309,26 @@ class Downloader:
                 )
                 ydl.download(urls)
         except DownloadError:
-            return OutcomeReason.ERROR
+            return OutcomeReason.ERROR   # yt-dlp already logged why, through `logger`
         except Exception as e:  # noqa: BLE001
-            logger.error(f"Unexpected: {e}")
+            event(_log, "download-crashed", level=logging.ERROR, exc_info=True, folder=folder.folder_name)
+            self._unavailable.record_error(folder.folder_name, f"Unexpected: {e}")
             return OutcomeReason.ERROR
         return None
 
     def _finalize(self, workspace: _Workspace, folder: PlannedFolder) -> None:
         dest_dir = self._output_root / folder.folder_name
         try:
-            _move_downloads(workspace.temp_root, dest_dir)
+            moved = _move_downloads(workspace.temp_root, dest_dir)
         finally:
             shutil.rmtree(workspace.temp_root, ignore_errors=True)
+        spotify_by_video = folder.spotify_id_by_video()
+        for temp_path, dest in moved:
+            video = workspace.saved_files.video_for(temp_path)
+            event(
+                _log, "downloaded", folder=folder.folder_name,
+                video=video, spotify=spotify_by_video.get(video), file=dest.name,
+            )
 
     def _classify(self, folder: PlannedFolder, songs_done: int, fatal) -> OutcomeReason:
         if fatal is not None:
@@ -288,16 +343,15 @@ class Downloader:
         return OutcomeReason.EMPTY
 
     def _download_one(self, folder: PlannedFolder) -> PlaylistOutcome:
-        # Pre-filter via the archive: keep only video IDs not already on disk.
-        # yt-dlp also does this internally via download_archive, but pre-filtering
-        # lets us short-circuit the entire ydl invocation when nothing is new.
-        archived = read_archive(self._archive_for(folder))
-        all_video_ids = [r.youtube_video_id for r in folder.resolved if r.youtube_video_id]
-        new_video_ids = [
-            v for v in filter_new(all_video_ids, archived)
-            if not self._unavailable.is_known_dead(v)
-        ]
+        outcome = self._download_folder(folder)
+        event(
+            _log, "playlist-finished", folder=folder.folder_name,
+            outcome=outcome.reason.value, songs=outcome.songs_done,
+        )
+        return outcome
 
+    def _download_folder(self, folder: PlannedFolder) -> PlaylistOutcome:
+        new_video_ids = self._queue(folder)
         handle = self._dashboard.add_playlist(folder.folder_name, len(new_video_ids))
 
         if not new_video_ids:
@@ -321,6 +375,30 @@ class Downloader:
         return PlaylistOutcome(
             name=folder.folder_name, songs_done=forwarder.songs_done, reason=reason
         )
+
+    def _queue(self, folder: PlannedFolder) -> list[str]:
+        """Video ids to download: not in the folder's archive, not known dead.
+
+        Pre-filtering via the archive (yt-dlp also checks it) lets us skip the
+        whole yt-dlp run when nothing is new.
+        """
+        archived = read_archive(self._archive_for(folder))
+        all_video_ids = [r.youtube_video_id for r in folder.resolved if r.youtube_video_id]
+        not_yet_downloaded = filter_new(all_video_ids, archived)
+        known_dead = {v for v in not_yet_downloaded if self._unavailable.is_known_dead(v)}
+        spotify_by_video = folder.spotify_id_by_video()
+        for video in sorted(known_dead):
+            event(
+                _log, "download-skipped", folder=folder.folder_name,
+                video=video, spotify=spotify_by_video.get(video), reason="known-dead",
+            )
+        queue = [v for v in not_yet_downloaded if v not in known_dead]
+        event(
+            _log, "download-queued", folder=folder.folder_name, new=len(queue),
+            already_downloaded=len(all_video_ids) - len(not_yet_downloaded),
+            known_dead=len(known_dead),
+        )
+        return queue
 
     def _evict_dead_from_cache(self, folder: PlannedFolder) -> None:
         """Drop any cache entry whose video died at download time.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shlex
 from pathlib import Path
 
 from rich.console import Console
@@ -67,8 +68,14 @@ def _outcome_row(outcome: PlaylistOutcome, unavailable_count: int) -> str:
     return f"  [red]✗[/] {name:<{PLAYLIST_NAME_COL_WIDTH}} [red]{label}[/]"
 
 
+def _grep(run_log: Path, run_id: str, event: str = "") -> str:
+    """The command that shows this run's lines (of one event) in the run log."""
+    pattern = f"run={run_id} " + (f"[A-Z]* {event} " if event else "")
+    return f"grep {shlex.quote(pattern)} {shlex.quote(str(run_log))}"
+
+
 def _render_skipped_copies(
-    console: Console, folders: list[PlannedFolder], resolutions_log: Path
+    console: Console, folders: list[PlannedFolder], run_log: Path, run_id: str
 ) -> None:
     """YouTube-playlist songs left out because the same-named Spotify playlist
     already has them — listed so a wrong skip can be spotted and overridden."""
@@ -85,7 +92,7 @@ def _render_skipped_copies(
     )
     for name, n in skipped:
         console.print(f"  [dim]{escape(name)}: {n}[/]")
-    console.print(f"  [dim]→ which songs: {resolutions_log}[/]")
+    console.print(f"  [dim]→ which songs: {escape(_grep(run_log, run_id, 'copy-skipped'))}[/]")
 
 
 def render_final_summary(
@@ -96,9 +103,9 @@ def render_final_summary(
     archives_dir: Path,
     unavailable: UnavailableTracker,
     output_root: Path,
-    debug_log: Path,
     unmatched_log: Path,
-    resolutions_log: Path,
+    run_log: Path,
+    run_id: str,
 ) -> None:
     total_downloaded = sum(o.songs_done for o in outcomes)
     console.rule()
@@ -130,7 +137,7 @@ def render_final_summary(
             f"config/spotify_overrides.toml"
         )
 
-    _render_skipped_copies(console, folders, resolutions_log)
+    _render_skipped_copies(console, folders, run_log, run_id)
 
     entries = unavailable.entries()
     if entries:
@@ -143,10 +150,7 @@ def render_final_summary(
         console.print("\n[bold red]Bot-block detected[/] for:")
         for name in sorted(blocked):
             console.print(f"  [red]✗[/] {name}")
-        console.print(f"  [dim]→ see {debug_log}[/]")
-
-    any_failed = any(o.failed for o in outcomes)
-    if any_failed and not blocked:
-        console.print(f"\n[dim]Details: {debug_log}[/]")
+        console.print(f"  [dim]→ see: {escape(_grep(run_log, run_id))}[/]")
 
     console.print(f"\n[dim]Files saved to: {output_root}[/]")
+    console.print(f"[dim]Everything this run did: {escape(_grep(run_log, run_id))}[/]")
