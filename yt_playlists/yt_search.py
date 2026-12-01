@@ -13,15 +13,21 @@ polluting the match cache with `Unmatched` rows.
 
 from __future__ import annotations
 
+import logging
+
 from yt_dlp import YoutubeDL
 
+from .run_log import event
 from .tracks import YtCandidate
 from .unavailable import UnavailableTracker
+from .ydl_logger import YDLLogger
+
+_log = logging.getLogger(__name__)
 
 _SEARCH_OPTS = {
     "extract_flat": "in_playlist",
     "quiet": True,
-    "no_warnings": True,
+    "color": "never",          # messages go to the run log, not a terminal
     "noprogress": True,
     "skip_download": True,
     "force_ipv4": True,
@@ -41,14 +47,17 @@ def youtube_search(
     tripped YouTube's bot-check, returns `[]` without contacting YouTube.
     """
     if unavailable is not None and unavailable.any_bot_blocked():
+        event(_log, "search-skipped", query=query, reason="bot-block")
         return []
     url = f"ytsearch{n}:{query}"
     try:
-        with YoutubeDL(_SEARCH_OPTS) as ydl:
+        with YoutubeDL({**_SEARCH_OPTS, "logger": YDLLogger(f"search: {query}")}) as ydl:
             info = ydl.extract_info(url, download=False)
-    except Exception:
+    except Exception as e:  # noqa: BLE001 — a failed search is an unmatched track, not a crash
+        event(_log, "search-failed", level=logging.WARNING, query=query, error=str(e))
         return []
     if not info:
+        event(_log, "search-failed", level=logging.WARNING, query=query, error="no search results info")
         return []
     return [
         YtCandidate.from_flat_entry(entry)

@@ -26,10 +26,21 @@ OVERRIDES_TOML = CONFIG_DIR / "spotify_overrides.toml"
 LOGS_DIR = PROJECT_ROOT / "logs"
 ARCHIVES_DIR = LOGS_DIR / "archives"
 MATCH_CACHE = LOGS_DIR / "match_cache.json"
-RESOLUTIONS_LOG = LOGS_DIR / "resolutions.log"
+# Every run appends here (see run_log.py); `grep run=<id>` shows one run.
+# Rotated when a run starts and the file has reached RUN_LOG_MAX_BYTES,
+# keeping RUN_LOG_BACKUPS older files (.1 newest). A normal run writes
+# ~120 KB, mostly one ~190-byte `resolved` line per Spotify song (measured
+# 2026-12-01 on 575 songs), so each file holds ~85 runs, ~340 in all.
+# A --debug run writes yt-dlp's verbose output too: a few MB.
+RUN_LOG = LOGS_DIR / "yt-playlists.log"
+RUN_LOG_MAX_BYTES = 10 * 1024 * 1024
+RUN_LOG_BACKUPS = 3
+# The dry run (diagnose_resolve.py) logs separately so it never shows up as
+# "the last run" in RUN_LOG.
+DIAGNOSE_RUN_LOG = LOGS_DIR / "diagnose-resolve.log"
+# Paste-ready "<spotify id> = <video id>" lines for spotify_overrides.toml;
+# rewritten every run.
 UNMATCHED_LOG = LOGS_DIR / "unmatched.txt"
-DEBUG_LOG = LOGS_DIR / "debug.log"
-UNAVAILABLE_FILE = LOGS_DIR / "unavailable-videos.txt"
 # Persistent video-id ledger. Resists across runs; once a video here, the
 # downloader refuses to attempt it again. Prevents re-spinning on known-dead
 # content (account terminated, copyright, private, geo-block).

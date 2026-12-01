@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import html
+import logging
 
 from .. import config
 from ..archive import sanitize_name
+from ..run_log import event
 from ..tracks import SpotifyTrackMeta, UnresolvedTrack
 from . import DiscoveredPlaylist
 from .spotify_client import make_client, page_my_playlists, page_playlist_items
+
+_log = logging.getLogger(__name__)
 
 
 class SpotifySource:
@@ -20,11 +24,14 @@ class SpotifySource:
         result: list[DiscoveredPlaylist] = []
 
         for pl in page_my_playlists(client):
-            if not self._matches_tag(pl.get("description")):
-                continue
             name = pl.get("name") or "(untitled)"
             pl_id = pl.get("id") or ""
+            if not self._matches_tag(pl.get("description")):
+                # Logged so "was X read?" can tell a dropped tag from a rename.
+                event(_log, "not-tagged", source="spotify", playlist=name, id=f"spotify:{pl_id}")
+                continue
             tracks = list(self._fetch_tracks(client, pl_id))
+            event(_log, "scanned", source="spotify", playlist=name, songs=len(tracks), id=f"spotify:{pl_id}")
             if not tracks:
                 continue
             result.append(

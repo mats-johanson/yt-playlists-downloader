@@ -60,7 +60,7 @@ uv run python diagnose_resolve.py
 
 1. **DISCOVER** — `sources/spotify_discover.py` walks `GET /me/playlists`, filters by `[DJ]` tag in description; `sources/youtube.py` extracts each URL in `playlists.toml[sources.youtube]`. Both yield `DiscoveredPlaylist` records.
 2. **RESOLVE** (Spotify only) — for each `SpotifyTrackMeta`: check `overrides.toml` → check `match_cache.json` → else `ytsearch5:` + score → pick winner OR log to `unmatched.txt`. Threading via `ThreadPoolExecutor(RESOLVE_PARALLEL=8)`. Resolutions cached.
-3. **PLAN** — `playlist_plan.plan()` groups results by sanitized folder name. Same-folder collisions (Spotify + YouTube target the same name — exact, case-sensitive) merge with an explicit `merge_note`. A YouTube video that `matcher.is_same_recording` says is one of the folder's Spotify songs is skipped (`PlannedFolder.skipped_copies`, `youtube-copy-skipped` in `logs/resolutions.log`, count in the summary); a Spotify song whose video is in `dead-videos.txt` doesn't count. The rule leans to keeping: a wrong skip loses a song, a wrong keep is a duplicate. Remaining dedup is by `video_id`; Spotify-meta wins on conflicts.
+3. **PLAN** — `playlist_plan.plan()` groups results by sanitized folder name. Same-folder collisions (Spotify + YouTube target the same name — exact, case-sensitive) merge with an explicit `merge_note`. A YouTube video that `matcher.is_same_recording` says is one of the folder's Spotify songs is skipped (`PlannedFolder.skipped_copies`, a `copy-skipped` line each in the run log, count in the summary); a Spotify song whose video is in `dead-videos.txt` doesn't count. The rule leans to keeping: a wrong skip loses a song, a wrong keep is a duplicate. Remaining dedup is by `video_id`; Spotify-meta wins on conflicts.
 4. **DOWNLOAD** — `downloader.Downloader` builds yt-dlp opts per playlist, including a `SpotifyMetadataPP` that mutates `info_dict` at `pre_process` time so Spotify-canonical artist/title/album/date flows through `FFmpegMetadata` into the final ID3 tags.
 5. **SUMMARY** — `summary.render_final_summary()` shows per-folder source breakdown, unmatched tracks (paste-ready for overrides), bot-block detection.
 
@@ -77,8 +77,9 @@ uv run python diagnose_resolve.py
 - `tracks.py` — `YtCandidate` (+ `from_flat_entry`, shared by search and playlist scan), `SpotifyTrackMeta`, `UnresolvedTrack`, `ResolvedTrack`, `Unmatched`, `SkippedCopy`, `PlannedFolder`
 - `outcomes.py` — `OutcomeReason` (`DONE`/`EMPTY`/`BOT_BLOCKED`/`ERROR`), `PlaylistOutcome`
 - `archive.py` — `sanitize_name` (Windows-safe), `archive_path(<folder>__<id>.txt)` keyed by stable playlist ID
-- `unavailable.py` — `UnavailableTracker` (bot-block circuit-breaker + unavailable-videos log)
-- `ydl_logger.py` — custom yt-dlp logger funneling to `debug.log` and the unavailable tracker
+- `unavailable.py` — `UnavailableTracker` (bot-block circuit-breaker, per-run unavailable list, persistent `dead-videos.txt`)
+- `run_log.py` — the run log: `configure()` once per process, `event()` for every line (see Logging below)
+- `ydl_logger.py` — yt-dlp's logger interface → `ytdlp` events tagged with folder/video/Spotify id; errors also feed the unavailable tracker
 - `downloader.py` — PROVIDER-AGNOSTIC; eats `PlannedFolder` instances, builds per-video metadata override map for `SpotifyMetadataPP`
 - `dashboard.py` — three `Dashboard` impls behind one Protocol: `BarDashboard` (rich Progress), `SummaryDashboard` (single live line), `PlainDashboard` (no TTY)
 - `summary.py` — final report with per-folder source breakdown
@@ -90,6 +91,16 @@ uv run python diagnose_resolve.py
   - `sources/youtube.py` — yt-dlp `extract_flat` for YT URLs in config
 - `auth/spotify_pkce.py` — PKCE flow on `127.0.0.1:8765`, port fail-fast, token chmod 600
 - `postprocessors/spotify_metadata.py` — custom yt-dlp PP run at `pre_process` so mutations reach FFmpegMetadata
+
+### Logging
+
+One file, `logs/yt-playlists.log` (`config.RUN_LOG`), appended by every run; `run_log.py` documents the line shape. Rules for code that logs:
+
+- Write every line with `run_log.event(log, "<event-name>", key=value, ...)` on a `logging.getLogger(__name__)` logger inside the `yt_playlists` package. Plain `log.info("text")` or a logger outside the package is formatted as a foreign library's `lib=… msg=…` line, and at WARNING+ also printed to the terminal.
+- Event names are the grep surface the README documents (`scanned`, `resolved`, `copy-skipped`, `downloaded`, …): renaming one is a user-facing change. `spotify=` always holds a Spotify track id and `video=` a YouTube video id, on every event, so one grep on an id follows a song through a run.
+- Never `logging.basicConfig()` or a bare `StreamHandler()`: they write over rich's live dashboard. `run_log.configure()` is the only setup; it is idempotent and `shutdown()` undoes it (tests use that).
+- Every `YoutubeDL(...)` gets `logger=YDLLogger(...)` and `color: "never"`, or yt-dlp prints straight to the terminal with colour codes.
+- The file rotates only at run start (`RUN_LOG_MAX_BYTES`, `RUN_LOG_BACKUPS`), so a run never spans two files. `unmatched.txt` is not a log: it's the paste-ready override list, rewritten each run.
 
 ### yt-dlp options (built in `downloader._build_ydl_opts`)
 
@@ -136,7 +147,7 @@ changes.
 
 ### Tuning the matcher
 
-Score thresholds and signal weights are in `config.py`. The matcher's pure-function design means you can run `diagnose_resolve.py`, see the score distribution + per-track decisions in `logs/resolutions.log`, tweak a constant, blow away `logs/match_cache.json` (only if changing scoring weights — threshold changes don't invalidate cached matches), and re-run for a fast iteration loop.
+Score thresholds and signal weights are in `config.py`. The matcher's pure-function design means you can run `diagnose_resolve.py`, see the per-track decisions as `resolved` lines in `logs/diagnose-resolve.log` (its own log, so a dry run never looks like the last real run), tweak a constant, blow away `logs/match_cache.json` (only if changing scoring weights — threshold changes don't invalidate cached matches), and re-run for a fast iteration loop.
 
 `MATCH_ARTIST_MIN_SIMILARITY` and `MATCH_FORBIDDEN_TOKENS` also feed `is_same_recording`, so changing them also changes which YouTube-playlist songs get skipped as copies. Nothing caches those decisions; they're re-made every run. `MATCH_THRESHOLD` and the scoring weights don't affect the skips.
 

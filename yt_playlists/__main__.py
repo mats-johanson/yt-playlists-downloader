@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import logging
 import os
 import select
 import signal
@@ -25,10 +26,16 @@ from .match_cache import MatchCache
 from .orphan_cleaner import clean_orphans
 from .overrides import Overrides
 from .pipeline import Pipeline
+from .run_log import configure as configure_run_log
+from .run_log import event, new_run_id
 from .summary import render_discovered, render_final_summary
 from .traktor_smartlists import sync_smartlists
 from .traktor_sync import sync_import_dates
 from .unavailable import UnavailableTracker
+
+# Not __name__: run as `python -m yt_playlists` this module is "__main__",
+# outside the package logger the run log treats as its own.
+_log = logging.getLogger("yt_playlists.cli")
 
 
 class KeyWatcher:
@@ -100,7 +107,10 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
         description="Spotify-first music library downloader with brew-style multi-bar dashboard.",
     )
     p.add_argument("--no-dashboard", action="store_true", help="single-line live summary")
-    p.add_argument("--debug", action="store_true", help="verbose yt-dlp to logs/debug.log")
+    p.add_argument(
+        "--debug", action="store_true",
+        help="also write yt-dlp's verbose output to logs/yt-playlists.log",
+    )
     p.add_argument("--logout", action="store_true", help="delete the cached Spotify token + exit")
     p.add_argument("--clean-orphans", action="store_true", help="empty stale archives + exit")
     p.add_argument(
@@ -181,23 +191,36 @@ def _backfill_dates(
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = argv if argv is not None else sys.argv[1:]
+    args = _parse_args(argv)
+    run_id = new_run_id()
+    configure_run_log(config.RUN_LOG, run_id=run_id, verbose=args.debug)
+    event(_log, "run-started", args=" ".join(argv) or None)
     console = Console(highlight=False)
     try:
         with KeyWatcher():
-            return _run(argv, console)
+            exit_code = _run(args, console, run_id)
     except KeyboardInterrupt:
         # One-line clean exit on Ctrl-C or ESC; no traceback wall.
         # Already-downloaded MP3s, archive lines, and matcher cache are all
         # flushed durably as work happens, so re-running picks up where we
         # left off without re-downloading anything finished.
+        event(_log, "run-finished", level=logging.WARNING, status="interrupted")
         console.print(
             "\n[yellow]Interrupted.[/] Partial progress saved — re-run to resume."
         )
         return 130  # standard SIGINT exit code
+    except Exception:
+        event(_log, "run-finished", level=logging.ERROR, exc_info=True, status="crashed")
+        raise
+    event(
+        _log, "run-finished", level=logging.INFO if exit_code == 0 else logging.ERROR,
+        status="done" if exit_code == 0 else "failed", exit_code=exit_code,
+    )
+    return exit_code
 
 
-def _run(argv: list[str] | None, console: Console) -> int:
-    args = _parse_args(argv if argv is not None else sys.argv[1:])
+def _run(args: argparse.Namespace, console: Console, run_id: str) -> int:
 
     if args.logout:
         removed = logout()
@@ -238,12 +261,8 @@ def _run(argv: list[str] | None, console: Console) -> int:
     overrides = Overrides(config.OVERRIDES_TOML)
     discovery_dates = DiscoveryDates(config.DISCOVERY_DATES)
 
-    unavailable = UnavailableTracker(
-        config.UNAVAILABLE_FILE, dead_videos_file=config.DEAD_VIDEOS_FILE
-    )
+    unavailable = UnavailableTracker(dead_videos_file=config.DEAD_VIDEOS_FILE)
     unavailable.reset_run_state()
-    config.DEBUG_LOG.parent.mkdir(parents=True, exist_ok=True)
-    config.DEBUG_LOG.write_text("", encoding="utf-8")
     config.UNMATCHED_LOG.parent.mkdir(parents=True, exist_ok=True)
     config.UNMATCHED_LOG.write_text("", encoding="utf-8")
 
@@ -255,13 +274,13 @@ def _run(argv: list[str] | None, console: Console) -> int:
         overrides=overrides,
         unavailable=unavailable,
         discovery_dates=discovery_dates,
-        resolutions_log=config.RESOLUTIONS_LOG,
         unmatched_log=config.UNMATCHED_LOG,
     )
 
     try:
         spotify_discovered, youtube_discovered = pipeline.discover()
     except AuthError as e:
+        event(_log, "auth-failed", level=logging.ERROR, error=str(e))
         console.print(f"[red]Auth error:[/] {e}")
         console.print("[dim]Try ./download_playlists.sh --logout, then re-run.[/]")
         return 1
@@ -286,7 +305,6 @@ def _run(argv: list[str] | None, console: Console) -> int:
             dashboard=dashboard,
             unavailable=unavailable,
             cache=cache,
-            debug_log=config.DEBUG_LOG,
             debug=args.debug,
         )
         outcomes = pipeline.download(folders, downloader=downloader)
@@ -298,9 +316,9 @@ def _run(argv: list[str] | None, console: Console) -> int:
         archives_dir=config.ARCHIVES_DIR,
         unavailable=unavailable,
         output_root=config.OUTPUT_ROOT,
-        debug_log=config.DEBUG_LOG,
         unmatched_log=config.UNMATCHED_LOG,
-        resolutions_log=config.RESOLUTIONS_LOG,
+        run_log=config.RUN_LOG,
+        run_id=run_id,
     )
     return 0
 

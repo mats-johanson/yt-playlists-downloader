@@ -10,11 +10,15 @@ Schema:
 
 from __future__ import annotations
 
+import logging
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import config
+from .run_log import event
+
+_log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -43,9 +47,17 @@ def load(path: Path | None = None) -> PlaylistsConfig:
     if not isinstance(tag, str) or not tag.strip():
         tag = config.DEFAULT_SPOTIFY_TAG
 
-    urls = youtube.get("playlists", []) or []
-    if not isinstance(urls, list):
-        urls = []
-    urls = [u for u in urls if isinstance(u, str) and u.strip().lower().startswith("http")]
+    entries = youtube.get("playlists", []) or []
+    if not isinstance(entries, list):
+        event(_log, "config-entry-ignored", level=logging.WARNING, file=path, value=entries,
+              reason="sources.youtube.playlists is not a list")
+        entries = []
+    urls = []
+    for entry in entries:
+        if isinstance(entry, str) and entry.strip().lower().startswith("http"):
+            urls.append(entry)
+        else:
+            event(_log, "config-entry-ignored", level=logging.WARNING, file=path, value=entry,
+                  reason="not a link")
 
     return PlaylistsConfig(spotify_tag=tag, youtube_urls=urls)

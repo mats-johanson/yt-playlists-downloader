@@ -11,6 +11,7 @@ Each phase is one method on `Pipeline`. `__main__` wires them.
 
 from __future__ import annotations
 
+import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -25,6 +26,7 @@ from .matcher import resolve as matcher_resolve
 from .outcomes import PlaylistOutcome
 from .overrides import Overrides
 from .playlist_plan import plan as plan_folders
+from .run_log import event
 from .sources import DiscoveredPlaylist, Source
 from .sources.spotify_discover import SpotifySource
 from .sources.youtube import YouTubeSource
@@ -37,54 +39,73 @@ from .tracks import (
 from .unavailable import UnavailableTracker
 from .yt_search import youtube_search
 
+_log = logging.getLogger(__name__)
 
-# Resolution-log status values. Single source of truth for diagnostics tools
-# that grep for status; if a value changes here, diagnose_resolve.py and the
-# resolutions.log consumer break in lockstep rather than silently drifting.
+
+# `status=` values of `resolved` lines in the run log.
 class MatchStatus:
     OVERRIDE = "override"
     CACHE_HIT = "cache-hit"
     MATCHED = "matched"
     UNMATCHED = "unmatched"
     WORKER_ERROR = "worker-error"
-    # A YouTube-playlist video dropped as a copy of this Spotify song; the
-    # line's video id is the dropped YouTube video, not the Spotify pick.
-    YOUTUBE_COPY_SKIPPED = "youtube-copy-skipped"
 
 
-class _ResolutionLog:
-    """Concurrent-safe writer for resolutions.log and unmatched.txt."""
+def _log_resolution(
+    meta: SpotifyTrackMeta,
+    status: str,
+    video_id: str | None,
+    score: float | None,
+    reason: str,
+    *,
+    level: int = logging.INFO,
+    exc_info: bool = False,
+) -> None:
+    event(
+        _log, "resolved", level=level, exc_info=exc_info,
+        status=status, spotify=meta.spotify_id, video=video_id, score=score,
+        artist=meta.artist, title=meta.title, reason=reason,
+    )
 
-    def __init__(self, resolutions_log: Path, unmatched_log: Path):
-        self._resolutions_log = resolutions_log
-        self._unmatched_log = unmatched_log
-        self._resolutions_lock = threading.Lock()
-        self._unmatched_lock = threading.Lock()
 
-    def record(
-        self,
-        spotify_id: str,
-        status: str,
-        video_id: str | None,
-        score: float | None,
-        reason: str,
-    ) -> None:
-        self._resolutions_log.parent.mkdir(parents=True, exist_ok=True)
-        line = (
-            f"{spotify_id}\t{status}\t{video_id or '-'}\t"
-            f"{f'{score:.1f}' if score is not None else '-'}\t{reason}\n"
+def _log_plan(folder: PlannedFolder) -> None:
+    event(
+        _log, "planned",
+        folder=folder.folder_name,
+        songs=len(folder.resolved),
+        from_spotify=sum(1 for r in folder.resolved if r.spotify is not None),
+        from_youtube=sum(1 for r in folder.resolved if r.spotify is None),
+        unmatched=len(folder.unmatched),
+        copies_skipped=len(folder.skipped_copies),
+        merged=folder.merge_note,
+    )
+    for skipped in folder.skipped_copies:
+        event(
+            _log, "copy-skipped",
+            folder=folder.folder_name,
+            spotify=skipped.spotify.spotify_id,
+            video=skipped.video.video_id,
+            video_title=skipped.video.title,
+            artist=skipped.spotify.artist,
+            title=skipped.spotify.title,
         )
-        with self._resolutions_lock, self._resolutions_log.open("a", encoding="utf-8") as f:
-            f.write(line)
 
-    def record_unmatched(self, u: Unmatched) -> None:
-        self._unmatched_log.parent.mkdir(parents=True, exist_ok=True)
+
+class _UnmatchedList:
+    """Concurrent-safe writer for unmatched.txt: paste-ready override lines."""
+
+    def __init__(self, path: Path):
+        self._path = path
+        self._lock = threading.Lock()
+
+    def add(self, u: Unmatched) -> None:
+        self._path.parent.mkdir(parents=True, exist_ok=True)
         suggestion = u.best_candidate_video_id or "—"
         line = (
             f'"{u.spotify.spotify_id}" = "{suggestion}"  '
             f"# {u.spotify.artist} — {u.spotify.title}  (score {u.best_score:.1f})\n"
         )
-        with self._unmatched_lock, self._unmatched_log.open("a", encoding="utf-8") as f:
+        with self._lock, self._path.open("a", encoding="utf-8") as f:
             f.write(line)
 
 
@@ -100,12 +121,12 @@ class _TrackResolver:
         *,
         cache: MatchCache,
         overrides: Overrides,
-        log: _ResolutionLog,
+        unmatched: _UnmatchedList,
         unavailable: UnavailableTracker,
     ):
         self._cache = cache
         self._overrides = overrides
-        self._log = log
+        self._unmatched = unmatched
         self._unavailable = unavailable
 
     def resolve_one(self, meta: SpotifyTrackMeta) -> ResolvedTrack | Unmatched:
@@ -119,16 +140,13 @@ class _TrackResolver:
                 match_reason="override",
             )
             self._cache.put(rt)
-            self._log.record(
-                spotify_id, MatchStatus.OVERRIDE, override_video, None, "user override"
-            )
+            _log_resolution(meta, MatchStatus.OVERRIDE, override_video, None, "user override")
             return rt
 
         cached = self._cache.get(spotify_id)
         if cached is not None:
-            self._log.record(
-                spotify_id, MatchStatus.CACHE_HIT, cached.youtube_video_id,
-                cached.match_score, "cache",
+            _log_resolution(
+                meta, MatchStatus.CACHE_HIT, cached.youtube_video_id, cached.match_score, "cache"
             )
             return cached
 
@@ -138,16 +156,16 @@ class _TrackResolver:
         )
         if isinstance(result, ResolvedTrack):
             self._cache.put(result)
-            self._log.record(
-                spotify_id, MatchStatus.MATCHED, result.youtube_video_id,
+            _log_resolution(
+                meta, MatchStatus.MATCHED, result.youtube_video_id,
                 result.match_score, result.match_reason or "",
             )
         else:
-            self._log.record(
-                spotify_id, MatchStatus.UNMATCHED, result.best_candidate_video_id,
+            _log_resolution(
+                meta, MatchStatus.UNMATCHED, result.best_candidate_video_id,
                 result.best_score, result.reason,
             )
-            self._log.record_unmatched(result)
+            self._unmatched.add(result)
         return result
 
 
@@ -162,7 +180,6 @@ class Pipeline:
         overrides: Overrides,
         unavailable: UnavailableTracker,
         discovery_dates: DiscoveryDates,
-        resolutions_log: Path,
         unmatched_log: Path,
     ):
         self._console = console
@@ -176,9 +193,11 @@ class Pipeline:
         self._overrides = overrides
         self._unavailable = unavailable
         self._discovery_dates = discovery_dates
-        self._log = _ResolutionLog(resolutions_log, unmatched_log)
         self._resolver = _TrackResolver(
-            cache=cache, overrides=overrides, log=self._log, unavailable=unavailable,
+            cache=cache,
+            overrides=overrides,
+            unmatched=_UnmatchedList(unmatched_log),
+            unavailable=unavailable,
         )
 
     # --- DISCOVER ---
@@ -272,8 +291,9 @@ class Pipeline:
         try:
             return self._resolver.resolve_one(meta)
         except Exception as e:  # noqa: BLE001 — last-line defense for the whole phase
-            self._log.record(
-                meta.spotify_id, MatchStatus.WORKER_ERROR, None, None, f"worker error: {e}"
+            _log_resolution(
+                meta, MatchStatus.WORKER_ERROR, None, None, f"worker error: {e}",
+                level=logging.ERROR, exc_info=True,
             )
             return Unmatched(
                 spotify=meta,
@@ -314,20 +334,9 @@ class Pipeline:
             youtube_discovered,
             is_known_dead=self._unavailable.is_known_dead,
         )
-        self._record_skipped_copies(folders)
-        return folders
-
-    def _record_skipped_copies(self, folders: list[PlannedFolder]) -> None:
         for folder in folders:
-            for skipped in folder.skipped_copies:
-                self._log.record(
-                    skipped.spotify.spotify_id,
-                    MatchStatus.YOUTUBE_COPY_SKIPPED,
-                    skipped.video.video_id,
-                    None,
-                    f'{folder.folder_name}: YouTube "{skipped.video.title}" '
-                    f"= Spotify {skipped.spotify.artist} — {skipped.spotify.title}",
-                )
+            _log_plan(folder)
+        return folders
 
     # --- DOWNLOAD ---
 

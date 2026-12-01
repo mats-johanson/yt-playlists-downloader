@@ -127,7 +127,7 @@ class PlannedFolder:
     merge_note     : not None when multiple sources contributed to this folder;
                      surfaced in dashboard / summary
     skipped_copies : YouTube-playlist videos left out as copies of the
-                     folder's Spotify songs; surfaced in summary + resolutions.log
+                     folder's Spotify songs; surfaced in summary + run log
     """
 
     folder_name: str
@@ -136,6 +136,15 @@ class PlannedFolder:
     unmatched: list[Unmatched] = field(default_factory=list)
     merge_note: str | None = None
     skipped_copies: list[SkippedCopy] = field(default_factory=list)
+
+    def spotify_id_by_video(self) -> dict[str, str]:
+        """`{youtube_video_id: spotify_id}` for the folder's Spotify songs;
+        tags download log lines so one grep on a Spotify id finds them."""
+        return {
+            r.youtube_video_id: r.spotify.spotify_id
+            for r in self.resolved
+            if r.youtube_video_id and r.spotify
+        }
 
     def info_overrides(self) -> dict[str, dict]:
         """Build the per-video `info_dict` override map.
