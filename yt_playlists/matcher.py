@@ -4,6 +4,8 @@ Split into:
 - `score(track, candidates) -> Match | NoMatch`  — pure function; testable
                                                    with fixture data.
 - `resolve(track, search_fn) -> ResolvedTrack | Unmatched` — thin I/O wrapper.
+- `is_same_recording(track, candidate) -> bool` — stricter pure check for
+  "this YouTube-playlist video is a copy of that Spotify song".
 
 Signal set ported from spotDL (artist similarity, exponential duration decay,
 forbidden-words penalty for live/cover/karaoke/instrumental/remix when not
@@ -19,23 +21,14 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from . import config
-from .tracks import ResolvedTrack, SpotifyTrackMeta, Unmatched
+from .tracks import ResolvedTrack, SpotifyTrackMeta, Unmatched, YtCandidate
 
 # Unicode letter (any script) + decimal digit. Matches Cyrillic, Estonian õäöü,
 # CJK, etc. The earlier [a-z0-9]+ silently dropped non-Latin scripts entirely.
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _PARENTHETICAL_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
 _SUFFIX_DASH_RE = re.compile(r"\s+-\s+.*$")  # " - 2019 Remaster", " - Live", etc.
-
-
-@dataclass(frozen=True)
-class YtCandidate:
-    """Flat search result fields. Matches what extract_flat='in_playlist' returns."""
-
-    video_id: str
-    title: str
-    uploader: str | None = None
-    duration_s: float | None = None
+_VERSION_WORDS = frozenset(config.SAME_RECORDING_VERSION_WORDS)
 
 
 # ---------------------------------------------------------------------------
@@ -173,6 +166,49 @@ def score(
     if best.artist_sim < config.MATCH_ARTIST_MIN_SIMILARITY:
         return None, ranked
     return best, ranked
+
+
+def is_same_recording(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
+    """Is `candidate` the very recording `track` is, not just the same song?
+
+    Stricter than `score()`, which ranks search results already about this
+    track: there, artist + title words reach the threshold on their own, so an
+    extended mix, bootleg or dub of the song passes. Here a wrong "yes" means
+    a song the user added to a YouTube playlist never gets downloaded, so every
+    signal must agree and anything unknown counts as "no".
+    """
+    return (
+        _lengths_agree(track, candidate)
+        and artist_similarity(track, candidate) >= config.MATCH_ARTIST_MIN_SIMILARITY
+        and _core_title_covered(track, candidate)
+        and not _version_words_differ(track, candidate)
+    )
+
+
+def _lengths_agree(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
+    if candidate.duration_s is None or track.duration_s <= 0:
+        return False
+    gap = abs(candidate.duration_s - track.duration_s)
+    return gap <= config.SAME_RECORDING_MAX_LENGTH_GAP_S
+
+
+def _core_title_covered(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
+    """Every word of the Spotify title, minus "(feat. …)" / "- Radio Edit"-style
+    tails, appears in the video title."""
+    return coverage(tokens(strip_for_search(track.title)), tokens(candidate.title)) == 1.0
+
+
+def _version_words_differ(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
+    """One side carries a version word ("remix", "bootleg", …) the other lacks.
+
+    Whole words only: "Alive" is not "live". A video-side word the Spotify
+    artist explains ("Dub Pistols" → "dub") doesn't count.
+    """
+    video_words = tokens(candidate.title)
+    spotify_title_words = tokens(track.title)
+    only_in_video = (video_words & _VERSION_WORDS) - spotify_title_words - tokens(track.artist)
+    only_in_spotify = (spotify_title_words & _VERSION_WORDS) - video_words
+    return bool(only_in_video or only_in_spotify)
 
 
 # ---------------------------------------------------------------------------

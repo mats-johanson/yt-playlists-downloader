@@ -47,6 +47,9 @@ class MatchStatus:
     MATCHED = "matched"
     UNMATCHED = "unmatched"
     WORKER_ERROR = "worker-error"
+    # A YouTube-playlist video dropped as a copy of this Spotify song; the
+    # line's video id is the dropped YouTube video, not the Spotify pick.
+    YOUTUBE_COPY_SKIPPED = "youtube-copy-skipped"
 
 
 class _ResolutionLog:
@@ -209,8 +212,8 @@ class Pipeline:
         items: list[tuple[str, str, str]] = []
         for dpl in youtube_discovered:
             for t in dpl.tracks:
-                if t.youtube_video_id and t.added_at:
-                    items.append((t.youtube_video_id, t.added_at, dpl.source_label))
+                if t.youtube and t.added_at:
+                    items.append((t.youtube.video_id, t.added_at, dpl.source_label))
         if items:
             self._discovery_dates.record_many(items)
 
@@ -301,12 +304,30 @@ class Pipeline:
 
     # --- PLAN ---
 
-    @staticmethod
     def plan(
+        self,
         spotify_resolved: list[tuple[DiscoveredPlaylist, list[ResolvedTrack], list[Unmatched]]],
         youtube_discovered: list[DiscoveredPlaylist],
     ) -> list[PlannedFolder]:
-        return plan_folders(spotify_resolved, youtube_discovered)
+        folders = plan_folders(
+            spotify_resolved,
+            youtube_discovered,
+            is_known_dead=self._unavailable.is_known_dead,
+        )
+        self._record_skipped_copies(folders)
+        return folders
+
+    def _record_skipped_copies(self, folders: list[PlannedFolder]) -> None:
+        for folder in folders:
+            for skipped in folder.skipped_copies:
+                self._log.record(
+                    skipped.spotify.spotify_id,
+                    MatchStatus.YOUTUBE_COPY_SKIPPED,
+                    skipped.video.video_id,
+                    None,
+                    f'{folder.folder_name}: YouTube "{skipped.video.title}" '
+                    f"= Spotify {skipped.spotify.artist} — {skipped.spotify.title}",
+                )
 
     # --- DOWNLOAD ---
 

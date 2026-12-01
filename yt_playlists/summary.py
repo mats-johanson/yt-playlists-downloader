@@ -41,6 +41,11 @@ def render_discovered(console: Console, folders: list[PlannedFolder]) -> None:
             line += f" (YouTube: {yt_only_n})"
         if f.unmatched:
             line += f" [red]+{len(f.unmatched)} unmatched[/]"
+        if f.skipped_copies:
+            line += (
+                f" [dim]({len(f.skipped_copies)} YouTube song(s) skipped — "
+                f"already in the Spotify playlist)[/]"
+            )
         if f.merge_note:
             line += f" [dim]← merge: {escape(f.merge_note)}[/]"
         console.print(line)
@@ -62,6 +67,27 @@ def _outcome_row(outcome: PlaylistOutcome, unavailable_count: int) -> str:
     return f"  [red]✗[/] {name:<{PLAYLIST_NAME_COL_WIDTH}} [red]{label}[/]"
 
 
+def _render_skipped_copies(
+    console: Console, folders: list[PlannedFolder], resolutions_log: Path
+) -> None:
+    """YouTube-playlist songs left out because the same-named Spotify playlist
+    already has them — listed so a wrong skip can be spotted and overridden."""
+    skipped = sorted(
+        ((f.folder_name, len(f.skipped_copies)) for f in folders if f.skipped_copies),
+        key=lambda item: item[0].lower(),
+    )
+    if not skipped:
+        return
+    total = sum(n for _, n in skipped)
+    console.print(
+        f"\n[dim]{total} song(s) in your YouTube playlists skipped — "
+        f"already in the Spotify playlist of the same name:[/]"
+    )
+    for name, n in skipped:
+        console.print(f"  [dim]{escape(name)}: {n}[/]")
+    console.print(f"  [dim]→ which songs: {resolutions_log}[/]")
+
+
 def render_final_summary(
     console: Console,
     outcomes: list[PlaylistOutcome],
@@ -72,6 +98,7 @@ def render_final_summary(
     output_root: Path,
     debug_log: Path,
     unmatched_log: Path,
+    resolutions_log: Path,
 ) -> None:
     total_downloaded = sum(o.songs_done for o in outcomes)
     console.rule()
@@ -102,6 +129,8 @@ def render_final_summary(
             f"see {unmatched_log} to add manual overrides to "
             f"config/spotify_overrides.toml"
         )
+
+    _render_skipped_copies(console, folders, resolutions_log)
 
     entries = unavailable.entries()
     if entries:

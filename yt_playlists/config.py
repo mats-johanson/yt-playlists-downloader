@@ -104,6 +104,25 @@ MATCH_THRESHOLD = 70.0                      # below this -> unmatched.
 
 YT_SEARCH_CANDIDATES = 5
 
+# --- Same-recording check (matcher.is_same_recording) ---
+# Decides whether a video in a YouTube playlist is a copy of a song already in
+# the same-named Spotify playlist, in which case it is skipped. Separate from
+# MATCH_THRESHOLD on purpose: there artist + title words alone reach 70, so an
+# extended mix or bootleg of the song passes. Tuning these changes which
+# YouTube-playlist songs get skipped, not which video search picks.
+
+SAME_RECORDING_MAX_LENGTH_GAP_S = 10.0      # Measured 2026-12-01 over the 490 accepted matches
+                                            # in logs/match_cache.json: 97% within 5 s of the
+                                            # Spotify length, 98% within 10 s. Extended mixes and
+                                            # radio edits differ by minutes.
+SAME_RECORDING_VERSION_WORDS = MATCH_FORBIDDEN_TOKENS + (
+    # One of these (as a whole word) on only one side — YouTube title or Spotify
+    # title — means a different version, even at the same length. A video-side
+    # word the Spotify artist name explains ("Dub Pistols") doesn't count.
+    "edit", "bootleg", "rework", "vip", "flip", "dub", "refix", "rmx",
+    "mashup", "extended", "sped", "slowed", "nightcore",
+)
+
 # --- archive prefix (generalized, parameterized) ---
 
 # yt-dlp writes archive lines as "<extractor> <video_id>".

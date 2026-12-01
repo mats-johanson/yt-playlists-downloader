@@ -7,7 +7,7 @@ import datetime as _dt
 from yt_dlp import YoutubeDL
 
 from ..archive import sanitize_name
-from ..tracks import UnresolvedTrack
+from ..tracks import UnresolvedTrack, YtCandidate
 from . import DiscoveredPlaylist
 
 _SCAN_OPTS = {
@@ -69,8 +69,7 @@ class YouTubeSource:
         total = len(entries)
         tracks = [
             UnresolvedTrack(
-                youtube_video_id=e["id"],
-                youtube_title=e.get("title"),
+                youtube=YtCandidate.from_flat_entry(e),
                 added_at=_synth_added_at(position=idx + 1, total=total, today=self._today),
             )
             for idx, e in enumerate(entries)

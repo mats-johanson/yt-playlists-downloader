@@ -4,6 +4,12 @@ Merges multiple discovered playlists with the same sanitized folder name.
 When that happens, the merge is explicit — a `merge_note` is set so the
 dashboard / summary can show what got combined.
 
+When a YouTube playlist lands in a folder that already holds Spotify songs,
+each of its videos that `matcher.is_same_recording` says is one of those songs
+is left out and recorded in `skipped_copies`: the Spotify song's own video is
+downloaded instead. A Spotify song whose video is known dead doesn't count, so
+its YouTube copy still downloads.
+
 Dedup video IDs across merged playlists. When the same video appears in
 both a Spotify (resolved) and a YouTube source path, Spotify metadata wins
 (per the user's design call #4).
@@ -12,15 +18,26 @@ both a Spotify (resolved) and a YouTube source path, Spotify metadata wins
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import replace
 
+from .matcher import is_same_recording
 from .sources import DiscoveredPlaylist
-from .tracks import PlannedFolder, ResolvedTrack, Unmatched
+from .tracks import (
+    PlannedFolder,
+    ResolvedTrack,
+    SkippedCopy,
+    SpotifyTrackMeta,
+    Unmatched,
+    YtCandidate,
+)
 
 
 def plan(
     spotify_resolved: list[tuple[DiscoveredPlaylist, list[ResolvedTrack], list[Unmatched]]],
     youtube_discovered: list[DiscoveredPlaylist],
+    *,
+    is_known_dead: Callable[[str], bool],
 ) -> list[PlannedFolder]:
     """Build per-folder plans.
 
@@ -28,6 +45,7 @@ def plan(
                       tracks already computed.
     youtube_discovered: YouTube DiscoveredPlaylists; each track is already a
                        ResolvedTrack equivalent (direct video id).
+    is_known_dead: whether a video id is known to be gone from YouTube.
     """
     folders: OrderedDict[str, PlannedFolder] = OrderedDict()
 
@@ -39,29 +57,57 @@ def plan(
             source_label=dpl.source_label,
             resolved=resolved,
             unmatched=unmatched,
+            skipped_copies=[],
         )
 
+    # After Spotify on purpose: a YouTube playlist's videos are checked against
+    # the Spotify songs already absorbed into the same folder.
     for dpl in youtube_discovered:
-        # Convert YouTube UnresolvedTracks to ResolvedTracks (no Spotify meta).
-        resolved = [
-            ResolvedTrack(
-                youtube_video_id=t.youtube_video_id,
-                spotify=None,
-                match_reason="youtube-direct",
-            )
-            for t in dpl.tracks
-            if t.youtube_video_id
-        ]
+        videos = [t.youtube for t in dpl.tracks if t.youtube]
+        spotify_songs = _downloadable_spotify_songs(folders.get(dpl.folder_name), is_known_dead)
+        kept, copies = _split_off_spotify_copies(videos, spotify_songs)
         _absorb(
             folders,
             folder_name=dpl.folder_name,
             archive_id=dpl.archive_id,
             source_label=dpl.source_label,
-            resolved=resolved,
+            resolved=[_youtube_direct(v) for v in kept],
             unmatched=[],
+            skipped_copies=copies,
         )
 
     return list(folders.values())
+
+
+def _downloadable_spotify_songs(
+    folder: PlannedFolder | None, is_known_dead: Callable[[str], bool]
+) -> list[SpotifyTrackMeta]:
+    if folder is None:
+        return []
+    return [
+        r.spotify
+        for r in folder.resolved
+        if r.spotify is not None and not is_known_dead(r.youtube_video_id)
+    ]
+
+
+def _split_off_spotify_copies(
+    videos: list[YtCandidate], spotify_songs: list[SpotifyTrackMeta]
+) -> tuple[list[YtCandidate], list[SkippedCopy]]:
+    """Return (videos to download, videos that copy one of `spotify_songs`)."""
+    kept: list[YtCandidate] = []
+    copies: list[SkippedCopy] = []
+    for video in videos:
+        song = next((s for s in spotify_songs if is_same_recording(s, video)), None)
+        if song is None:
+            kept.append(video)
+        else:
+            copies.append(SkippedCopy(video=video, spotify=song))
+    return kept, copies
+
+
+def _youtube_direct(video: YtCandidate) -> ResolvedTrack:
+    return ResolvedTrack(youtube_video_id=video.video_id, spotify=None, match_reason="youtube-direct")
 
 
 def _absorb(
@@ -72,6 +118,7 @@ def _absorb(
     source_label: str,
     resolved: list[ResolvedTrack],
     unmatched: list[Unmatched],
+    skipped_copies: list[SkippedCopy],
 ) -> None:
     existing = folders.get(folder_name)
     if existing is None:
@@ -81,6 +128,7 @@ def _absorb(
             resolved=list(resolved),
             unmatched=list(unmatched),
             merge_note=None,
+            skipped_copies=list(skipped_copies),
         )
         return
 
@@ -88,6 +136,7 @@ def _absorb(
     new_resolved = _dedup_merge(existing.resolved, resolved)
     existing.resolved = new_resolved
     existing.unmatched.extend(unmatched)
+    existing.skipped_copies.extend(skipped_copies)
     existing.merge_note = (
         (existing.merge_note + " + " if existing.merge_note else "")
         + source_label
