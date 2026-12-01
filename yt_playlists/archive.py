@@ -37,6 +37,11 @@ def archive_path(archives_dir: Path, folder_name: str, archive_id: str) -> Path:
     return archives_dir / f"{sanitize_name(folder_name)}__{sanitize_name(archive_id)}.txt"
 
 
+def folder_of_archive(archive: Path) -> str:
+    """The folder name an `archive_path` file belongs to (inverse of the above)."""
+    return archive.stem.rsplit("__", 1)[0]
+
+
 def read_archive(path: Path) -> set[str]:
     if not path.exists():
         return set()
