@@ -48,7 +48,19 @@ def test_problem_of_the_video_itself(message):
     assert failure_in([message]) is Failure.VIDEO
 
 
+# Captured 2026-12-29.
 @pytest.mark.parametrize("message", [
+    "ERROR: [soundcloud] 897564652: This video is DRM protected",
+    "ERROR: [soundcloud] 1: Unable to download JSON metadata: HTTP Error 404: Not Found (caused by <HTTPError 404: "
+    "Not Found>)",
+    "ERROR: [soundcloud] 329480093: Requested format is not available. Use --list-formats for a list of available formats",
+])
+def test_soundcloud_track_that_is_protected_gone_or_only_a_preview(message):
+    assert failure_in([message]) is Failure.VIDEO
+
+
+@pytest.mark.parametrize("message", [
+    "ERROR: [youtube] abc123DEF45: This video is DRM protected",     # YouTube says so of any video at times
     "unable to download video data: HTTP Error 403: Forbidden",
     "Requested format is not available",
     "The page needs to be reloaded.",
@@ -79,6 +91,7 @@ def test_nothing_saved_without_a_word_is_unclear():
 
 
 def test_403_is_a_refusal_when_no_video_is_involved():
+    assert failure_without_video("ERROR: [soundcloud:search] a: HTTP Error 403: Forbidden") is Failure.REFUSED
     assert failure_without_video("HTTP Error 403: Forbidden") is Failure.REFUSED
     assert failure_without_video("Read timed out.") is Failure.NO_CONNECTION
     assert failure_without_video("The playlist does not exist") is Failure.UNCLEAR

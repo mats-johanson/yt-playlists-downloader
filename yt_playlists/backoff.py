@@ -1,6 +1,6 @@
-"""Waiting when YouTube doesn't answer, shared by all threads that ask it something.
+"""Waiting when YouTube or SoundCloud doesn't answer, shared by all threads that ask it something.
 
-Every question to YouTube is one `turn()`. When YouTube refuses, or the
+Every question to the site is one `turn()`. When the site refuses, or the
 connection is gone, everyone stops asking for a while. Then one turn goes ahead
 as a test while the others still wait: if it is answered, all carry on; if not,
 the next pause is longer. After the last pause, or `max_wait_s` of waiting in
@@ -32,7 +32,7 @@ T = TypeVar("T")
 
 
 class NoAnswer(Exception):
-    """YouTube didn't answer, so nothing is known about what was asked."""
+    """The site didn't answer, so nothing is known about what was asked."""
 
 
 class GaveUp(NoAnswer):
@@ -51,7 +51,7 @@ class Stopped(NoAnswer):
 
 
 class Turn:
-    """Permission to ask YouTube once. Say how it goes as soon as that is known."""
+    """Permission to ask the site once. Say how it goes as soon as that is known."""
 
     def __init__(self, backoff: Backoff, round_: int):
         self._backoff = backoff
@@ -103,7 +103,7 @@ class Backoff:
     ):
         """what: names the log lines ("search" → `search-paused`).
         unclear_in_a_row: so many different songs failing, with no answer between, stop everyone.
-        pace_after_refusal_s: least time between two turns once YouTube has refused."""
+        pace_after_refusal_s: least time between two turns once the site has refused."""
         self._what = what
         self._pauses_s = {
             Failure.REFUSED: pauses_s,
@@ -141,7 +141,7 @@ class Backoff:
 
     @contextmanager
     def turn(self) -> Iterator[Turn]:
-        """Wait until YouTube may be asked, then hold the turn while asking."""
+        """Wait until the site may be asked, then hold the turn while asking."""
         turn = self._wait_for_turn()
         try:
             yield turn
@@ -233,7 +233,7 @@ class Backoff:
 
 
 def ask(backoff: Backoff, question: str, fetch: Callable[[], T]) -> T:
-    """What `fetch` gets from YouTube for a search or a playlist, asked again as
+    """What `fetch` gets from the site for a search or a playlist, asked again as
     often as `Tries` allows. Raises NoAnswer when that doesn't help."""
     tries = Tries()
     while True:

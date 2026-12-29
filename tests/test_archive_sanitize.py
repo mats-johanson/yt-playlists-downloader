@@ -15,9 +15,6 @@ def test_sanitize_preserves_safe_chars():
     assert sanitize_name("Lõpulood") == "Lõpulood"
 
 
-def test_filter_new_uses_extractor_prefix():
-    archived = {"youtube abc123", "youtubemusic def456"}
-    # default extractor "youtube"
-    assert filter_new(["abc123", "xyz789", "def456"], archived) == ["xyz789", "def456"]
-    # explicit "youtubemusic"
-    assert filter_new(["abc123", "def456"], archived, extractor="youtubemusic") == ["abc123"]
+def test_filter_new_tells_the_sites_apart():
+    archived = {"youtube abc123", "soundcloud 456"}
+    assert filter_new(["abc123", "456", "soundcloud:456", "soundcloud:789"], archived) == ["456", "soundcloud:789"]

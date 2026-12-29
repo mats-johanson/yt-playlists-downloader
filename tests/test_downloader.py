@@ -9,7 +9,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
 from yt_playlists import downloader as downloader_module
-from yt_playlists import folder_download, run_log
+from yt_playlists import folder_download, run_log, uploads
 from yt_playlists.backoff import Backoff
 from yt_playlists.dashboard import make_dashboard
 from yt_playlists.downloader import Downloader
@@ -36,6 +36,7 @@ class _Run:
 
     def __init__(self, tmp_path, monkeypatch, console):
         self.root, self.script, self.asked, self.waits, self.now = tmp_path, {}, [], [], 0.0
+        self.pages: list[str] = []
         self.saved_at_pause: list[int] = []
         self.left_from_before: list[str] = []
         self.on_download = lambda video: None
@@ -55,8 +56,8 @@ class _Run:
                 pass
 
             def download(self, urls):
-                [url] = urls
-                run._download(self.params, url.rsplit("=", 1)[1])
+                run.pages += urls
+                run._download(self.params, uploads.video_id_in_link(urls[0]))
 
         monkeypatch.setattr(folder_download, "YoutubeDL", FakeYoutubeDL)
         self.unavailable = UnavailableTracker(dead_videos_file=tmp_path / "dead.txt")
@@ -95,7 +96,7 @@ class _Run:
             archive = Path(params["download_archive"])
             archive.parent.mkdir(exist_ok=True)
             with archive.open("a") as f:
-                f.write(f"youtube {video}\n")
+                f.write(f"{uploads.archive_line(video)}\n")
         elif what == _HALF_MADE:
             params["logger"].error("ERROR: Postprocessing: Conversion failed!")
         elif isinstance(what, BaseException):
@@ -270,6 +271,25 @@ def test_unavailable_song_is_skipped_and_looked_up_anew_next_time(run):
     assert run.cache.get("sp-song00xyz") is None
     assert run.asked == ["song00xyz", "song01"]
     assert (run.waits, outcome.songs_left, outcome.songs_failed) == ([], 0, 0)
+
+
+def test_soundcloud_song_is_fetched_from_soundcloud_and_only_once(run):
+    run.download("soundcloud:7")
+    assert run.pages == ["https://api.soundcloud.com/tracks/7"]
+    run.download("soundcloud:7")
+    assert len(run.pages) == 1
+
+
+def test_soundcloud_song_that_became_blocked_is_looked_up_anew_next_time(run):
+    run.script["soundcloud:7"] = ["ERROR: [soundcloud] This video is not available from your location due to geo restriction"]
+    run.download("soundcloud:7")
+    assert [e.video_id for e in run.unavailable.entries()] == ["soundcloud:7"]
+    assert run.cache.get("sp-soundcloud:7") is None
+
+
+def test_two_songs_with_the_same_upload_are_one_download(run):
+    outcome = run.download("song00", "song00")
+    assert (run.asked, outcome.songs_failed) == (["song00"], 0)
 
 
 def test_every_try_starts_in_an_empty_folder(run):

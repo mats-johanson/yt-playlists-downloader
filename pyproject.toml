@@ -1,7 +1,7 @@
 [project]
 name = "yt-playlists-next"
 version = "0.3.0"
-description = "Spotify-first music library downloader. Discover [DJ]-tagged Spotify playlists, match to YouTube, embed tags + cover art."
+description = "Spotify-first music library downloader. Discover [DJ]-tagged Spotify playlists, find them on YouTube or SoundCloud, embed tags + cover art."
 requires-python = ">=3.11"
 dependencies = [
     # Nightly (.dev) floor is deliberate: YouTube's 2026-08-17 enforcement wave

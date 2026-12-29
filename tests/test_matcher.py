@@ -1,13 +1,17 @@
+import pytest
+
 from yt_playlists.matcher import (
     artist_similarity,
     build_search_queries,
     forbidden_penalty,
+    is_certainly_same_recording,
     is_same_recording,
-    resolve,
+    is_same_version_but_longer,
     score,
     strip_for_search,
     title_similarity,
 )
+from yt_playlists.matcher import resolve as resolve_with
 from yt_playlists.tracks import Candidate, ResolvedTrack, SpotifyTrackMeta, Unmatched
 
 
@@ -24,6 +28,14 @@ def _track(**kw):
     )
     base.update(kw)
     return SpotifyTrackMeta(**base)
+
+
+def _nowhere(track):
+    return None
+
+
+def resolve(track, search, *, own_uploads=(), find_on_soundcloud=_nowhere):
+    return resolve_with(track, search, own_uploads=own_uploads, find_on_soundcloud=find_on_soundcloud)
 
 
 def _video(title, *, uploader="Some Channel", duration_s=270.0):
@@ -255,6 +267,7 @@ def test_recording_code_hit_of_another_length_is_ignored():
     })
     result = resolve(t, search)
     assert isinstance(result, ResolvedTrack) and result.match_score is not None
+    assert result.length_s == 270
     assert search.asked == ["GBCFB1700339", "Bicep Glue"]
 
 
@@ -292,11 +305,11 @@ def test_next_search_is_tried_when_the_first_finds_nothing_good():
 
 
 def test_unmatched_says_what_was_wrong_with_the_closest_upload():
-    t = _track(title="FS Melody", artist="Jeigo", duration_ms=232_000)
-    result = resolve(t, lambda q, n: [_video("Jeigo – FS Melody", duration_s=434)])
+    t = _track(title="Submarine - Original Mix", artist="Philth", duration_ms=337_000)
+    result = resolve(t, lambda q, n: [_video("Philth - Submarine", duration_s=130)])
     assert isinstance(result, Unmatched)
     assert result.best_candidate_video_id == "v"
-    assert result.reason == "closest upload is 434 s long, the song 232 s"
+    assert result.reason == "closest upload is 130 s long, the song 337 s"
 
 
 def test_closest_upload_is_the_right_song_before_a_better_scoring_other_one():
@@ -325,6 +338,157 @@ def test_resolve_returns_unmatched_when_no_candidates():
     result = resolve(t, lambda q, n: [])
     assert isinstance(result, Unmatched)
     assert result.best_candidate_video_id is None
+
+
+# --- resolve: when YouTube has no upload of the right length ------------------
+# Jeigo and Catchment: Spotify has a shortened version, YouTube only the full one.
+
+_JEIGO = _track(title="FS Melody", artist="Jeigo", album="We Are Not Nothing", duration_ms=232_258)
+_FULL = Candidate("full", "Jeigo - FS Melody", uploader="Pets Recordings", duration_s=435)
+_ON_SOUNDCLOUD = Candidate("soundcloud:1", "FS Melody", uploader="PETS Recordings", duration_s=232.3)
+
+
+def _never(track):
+    raise AssertionError("YouTube has the song")
+
+
+def test_soundcloud_is_asked_only_when_youtube_has_nothing():
+    resolve(_track(), lambda q, n: [_video("Bicep - Glue")], find_on_soundcloud=_never)
+    resolve(_track(), lambda q, n: [_video("Bicep - Glue (Someone Bootleg)")], find_on_soundcloud=_never)
+
+
+def test_right_length_on_soundcloud_goes_before_a_longer_version():
+    result = resolve(_JEIGO, lambda q, n: [_FULL], find_on_soundcloud=lambda track: _ON_SOUNDCLOUD)
+    assert (result.video_id, result.is_longer_version) == ("soundcloud:1", False)
+
+
+def test_longer_version_is_taken_when_nobody_has_the_right_length():
+    result = resolve(_JEIGO, lambda q, n: [_FULL], find_on_soundcloud=_nowhere)
+    assert (result.video_id, result.length_s, result.is_longer_version) == ("full", 435, True)
+    assert result.match_reason == "longer version (435 s, the song 232 s)"
+
+
+def test_shortest_longer_version_is_taken():
+    longest = Candidate("longest", "Jeigo - FS Melody (Original Mix)", duration_s=560)
+    assert resolve(_JEIGO, lambda q, n: [longest, _FULL]).video_id == "full"
+
+
+def test_longer_version_in_the_users_own_playlist_goes_before_other_uploads_of_it():
+    # Real case: his upload names no artist, but is as long as the full version the search found.
+    own = Candidate("own", "FS Melody (Original Mix)", uploader="Release - Topic", duration_s=434)
+    result = resolve(_JEIGO, lambda q, n: [_FULL], own_uploads=[_video("Bicep - Opal"), own])
+    assert (result.video_id, result.length_s) == ("own", 434)
+
+
+def test_own_longer_version_is_used_whatever_the_search_finds():
+    # Otherwise the folder would get both: they are too far apart in length to be told for copies.
+    own = Candidate("own", "Jeigo - FS Melody (Original Mix)", duration_s=450)
+    assert resolve(_JEIGO, lambda q, n: [_FULL], own_uploads=[own]).video_id == "own"
+    assert resolve(_JEIGO, lambda q, n: [], own_uploads=[own]).video_id == "own"
+
+
+def test_right_length_in_the_users_own_playlist_goes_before_soundcloud_and_longer_versions():
+    own = Candidate("own", "Jeigo - FS Melody", uploader="Somebody", duration_s=232)
+    result = resolve(_JEIGO, lambda q, n: [_FULL], own_uploads=[own], find_on_soundcloud=_never)
+    assert (result.video_id, result.is_longer_version) == ("own", False)
+
+
+def test_exact_upload_in_the_users_own_playlist_goes_before_a_bootleg():
+    own = Candidate("own", "Bicep - Glue", duration_s=270)
+    bootleg = Candidate("bootleg", "Bicep - Glue (Someone Bootleg)", duration_s=270)
+    exact = Candidate("exact", "Bicep - Glue", duration_s=271)
+    assert resolve(_track(), lambda q, n: [bootleg], own_uploads=[own]).video_id == "own"
+    assert resolve(_track(), lambda q, n: [bootleg, exact], own_uploads=[own]).video_id == "exact"
+
+
+def test_other_song_in_the_users_own_playlist_is_not_taken_for_this_one():
+    # Real upload: the word and the length fit by chance, and nothing names the artist.
+    t = _track(title="Groove", artist="Vigro Deep", album="", duration_ms=390_000)
+    other = _video("Gudfella & Airrica - Groove Express", duration_s=391)
+    assert isinstance(resolve(t, lambda q, n: [], own_uploads=[other]), Unmatched)
+
+
+def test_unmatched_says_when_a_longer_upload_was_refused_for_its_title():
+    result = resolve(_WANNA, lambda q, n: [_video("Catchment - Wanna (Extended)", duration_s=342)])
+    assert result.reason == "closest upload is 342 s long, the song 204 s, and its title doesn't say it's the same version"
+
+
+# --- is_certainly_same_recording: uploads that no search picked for the song -----
+
+@pytest.mark.parametrize(("title", "off_s", "certain"), [
+    ("Bicep - Glue", 8, True),
+    ("B2. Bicep - Glue [JOULE010]", 1, True),       # as Lakür's on SoundCloud
+    ("Bicep - Glue (Somebody Re-Fix)", 7, False),
+    ("Bicep - Glue (Slow + Reverb)", 7, False),
+    ("Glue", 1, True),
+    ("Glue Express", 1, False),
+])
+def test_words_nothing_explains_need_the_artist_and_a_near_exact_length(title, off_s, certain):
+    assert is_certainly_same_recording(_track(), _video(title, duration_s=270 + off_s)) is certain
+
+
+# --- is_same_version_but_longer ------------------------------------------------------
+
+_WANNA = _track(title="Wanna", artist="Catchment", album="Wanna", duration_ms=204_250)
+
+
+@pytest.mark.parametrize("title", [
+    "Catchment - Wanna", "Wanna (Original Mix)", "Catchment - Wanna [Official Audio] 2017",
+    'Catchment - Wanna (12" Version)',
+])
+def test_full_version_of_a_shortened_song(title):
+    assert is_same_version_but_longer(_WANNA, _video(title, uploader="Catchment - Topic", duration_s=342))
+
+
+@pytest.mark.parametrize(("title", "duration_s"), [
+    ("Wanna(Catchment) Vs Jack(Breach) Dj Will Santos", 286),       # real search result
+    ("Catchment - Wanna (Kink Remix)", 342),
+    ("Catchment - Wanna (Live)", 342),
+    ("Catchment - Wanna (Karaoke)", 342),
+    ("Catchment - Wanna (Slow + Reverb)", 342),
+    ("Catchment - Wanna (Extended)", 342),      # official as often as a fan's own edit
+    ("Catchment - Wanna 2", 342),
+    ("Catchment - Wanna (Full EP)", 480),
+    ("Catchment - Wanna Loop", 480),
+    ("Somebody - Wanna", 342),
+    ("Catchment - Jack", 342),
+    ("Catchment - Wanna", 3600),
+    ("Catchment - Wanna", 612),     # 3 times as long
+    ("Wanna", 342),                 # nobody says it's theirs
+    ("Catchment - Jack / Wanna", 600),
+    ("Catchment - Wanna", 212),     # as long as the song, not longer
+    ("Catchment - Wanna", 130),
+    ("Catchment - Wanna", None),
+])
+def test_not_a_longer_version_of_the_song(title, duration_s):
+    assert not is_same_version_but_longer(_WANNA, _video(title, uploader="Somebody", duration_s=duration_s))
+
+
+@pytest.mark.parametrize(("ours", "theirs", "same"), [
+    # Real songs whose mix has no word that tells versions apart.
+    ("Rave (Dirt Mix)", "Head High - Rave", False),
+    ("Rave (Dirt Mix)", "Head High - Rave (Dirt Mix)", True),
+    ("Nectar Collector - Marco Faraone Warehouse Mix", "Head High - Nectar Collector (Original Mix)", False),
+    ("The Push - Mixed", "Head High - The Push", True),
+    ("Hey DJ - 2019 Remaster", "Head High - Hey DJ", True),
+    ("Hey DJ - 2019 Edit", "Head High - Hey DJ (2012 Edit)", False),
+    ("Music", "Head High (Official Video)", False),
+])
+def test_longer_version_is_of_the_same_mix(ours, theirs, same):
+    t = _track(title=ours, artist="Head High", album="", duration_ms=200_000)
+    assert is_same_version_but_longer(t, _video(theirs, duration_s=400)) is same
+
+
+def test_two_songs_in_one_upload_are_not_a_longer_version_even_if_the_album_is_called_that():
+    t = _track(title="Bby", artist="Overmono", album="Diamond Cut / Bby", duration_ms=270_000)
+    assert not is_same_version_but_longer(t, _video("Overmono - Diamond Cut / Bby", duration_s=640))
+
+
+def test_longer_version_of_a_remix_is_by_the_same_remixer():
+    t = _track(title="Opal - Four Tet Remix", artist="Bicep, Four Tet", duration_ms=200_000)
+    assert is_same_version_but_longer(t, _video("Bicep - Opal (Four Tet Remix)", duration_s=400))
+    assert not is_same_version_but_longer(t, _video("Bicep - Opal (Hammer Remix)", duration_s=400))
+    assert not is_same_version_but_longer(t, _video("Bicep - Opal", duration_s=400))
 
 
 # --- is_same_recording: a YouTube-playlist video vs a Spotify song ---------

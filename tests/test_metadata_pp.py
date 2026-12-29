@@ -16,6 +16,7 @@ These tests pin both behaviors so neither regression can return.
 
 from yt_playlists.postprocessors.spotify_metadata import MetadataPP
 from yt_playlists.tracks import PlannedFolder, ResolvedTrack, SpotifyTrackMeta
+from yt_playlists.uploads import video_id_in_link
 
 
 def _meta(**kw) -> SpotifyTrackMeta:
@@ -60,6 +61,15 @@ def test_dash_in_title_preserved_when_overridden():
     _, out = pp.run(info)
     assert out["title"] == "If Only I Could - Liem Remix"
     assert out["artist"] == "Fusion Groove Orchestra, Steve Lucas, Liem"
+
+
+def test_soundcloud_song_gets_its_tags_and_a_link_that_leads_back_to_it():
+    pp = MetadataPP(overrides={"soundcloud:850508830": {"artist": "Lakür", "title": "Passengers"}})
+    info = {"id": "850508830", "extractor_key": "Soundcloud", "title": "B2. Lakur - Passengers [JOULE010]",
+            "webpage_url": "https://soundcloud.com/san-arte/b2-lakur-passengers-joule010"}
+    _, out = pp.run(info)
+    assert (out["artist"], out["title"]) == ("Lakür", "Passengers")
+    assert video_id_in_link(out["meta_purl"]) == "soundcloud:850508830"
 
 
 def test_no_override_falls_back_to_artist_title_regex():

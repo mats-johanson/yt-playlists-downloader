@@ -1,20 +1,21 @@
-"""Why YouTube didn't send something, read from yt-dlp's messages.
+"""Why YouTube or SoundCloud didn't send something, read from yt-dlp's messages.
 
-These are log strings, not an API: yt-dlp passes on YouTube's wording and adds
+These are log strings, not an API: yt-dlp passes on the site's wording and adds
 its own. A message this module doesn't know counts as UNCLEAR, which is safe:
 the song is tried once more and then left for the next run.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from enum import StrEnum
 
 
 class Failure(StrEnum):
-    REFUSED = "refused"                 # YouTube refuses us, whatever we ask for
+    REFUSED = "refused"                 # the site refuses us, whatever we ask for
     NO_CONNECTION = "no-connection"     # the question or the answer got lost on the way
-    VIDEO = "video"                     # YouTube answered: this one video can't be had
+    VIDEO = "video"                     # the site answered: this one upload can't be had
     UNCLEAR = "unclear"                 # one song's own trouble, unless many fail like this
 
 
@@ -40,6 +41,13 @@ _VIDEO_PHRASES = (
     "this channel’s members",
     "Premieres in",
 )
+# A SoundCloud track that can't be had: copy-protected, gone, or only a preview. A 403 too: when
+# SoundCloud refuses us altogether, its search does. Not for YouTube, which can show every video
+# as protected for a while (yt-dlp's "tv" client, 2026-08); all its saved matches would be dropped.
+_SOUNDCLOUD_TRACK_RE = re.compile(
+    r"\[soundcloud\] \d+: .*"
+    r"(?:DRM protected|HTTP Error 40[34]|No video formats found|Requested format is not available)"
+)
 _NO_CONNECTION_PHRASES = (
     "TransportError(",                  # yt-dlp's name for all of these, when it adds the cause
     "ProxyError(",
@@ -59,7 +67,7 @@ def failure_in(errors: Sequence[str], warnings: Sequence[str] = ()) -> Failure:
     everything = [*errors, *warnings]
     if _any_in(_REFUSED_PHRASES, everything):
         return Failure.REFUSED
-    if _any_in(_VIDEO_PHRASES, errors):
+    if _any_in(_VIDEO_PHRASES, errors) or any(map(_SOUNDCLOUD_TRACK_RE.search, errors)):
         return Failure.VIDEO
     if _any_in(_NO_CONNECTION_PHRASES, everything):
         return Failure.NO_CONNECTION

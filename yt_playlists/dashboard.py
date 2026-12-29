@@ -298,23 +298,23 @@ class PlainDashboard(Dashboard):
         return _PlainHandle(self._console, name, total_new)
 
 
-# --- Waiting for YouTube --------------------------------------------------
+# --- Waiting for an answer --------------------------------------------------
 
 _WHY_WAITING = {
-    Failure.REFUSED: "YouTube asked us to slow down.",
+    Failure.REFUSED: "{site} asked us to slow down.",
     Failure.NO_CONNECTION: "No answer over the internet.",
     Failure.UNCLEAR: "Many songs failed in a row.",
 }
 
 
-def pause_announcer(console: Console) -> Callable[[float, Failure], None]:
+def pause_announcer(console: Console, site: str) -> Callable[[float, Failure], None]:
     """For `Backoff(on_pause=…)`: tells the user that nothing is stuck, and until when we wait."""
 
     def announce(seconds: float, failure: Failure) -> None:
         until = dt.datetime.now() + dt.timedelta(seconds=seconds)
         length = f"{seconds / 60:.0f} min" if seconds >= 60 else f"{seconds:.0f} s"
         console.print(
-            f"[yellow]{_WHY_WAITING[failure]}[/] Trying again at {until:%H:%M} (in {length}). "
+            f"[yellow]{_WHY_WAITING[failure].format(site=site)}[/] Trying again at {until:%H:%M} (in {length}). "
             f"Finished songs are saved; you can also stop and run again later."
         )
 

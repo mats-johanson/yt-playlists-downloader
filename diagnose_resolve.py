@@ -87,18 +87,16 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     spotify_discovered, youtube_discovered = pipeline.discover()
-    spotify_resolved = pipeline.resolve_spotify(spotify_discovered)
+    spotify_resolved = pipeline.resolve_spotify(spotify_discovered, youtube_discovered)
     folders = pipeline.plan(spotify_resolved, youtube_discovered)
 
     console.print()
     console.print(f"[bold]Result:[/] {len(folders)} folder(s) planned.")
     for f in folders:
-        n_matched = sum(1 for r in f.resolved if r.match_reason and "matched" in r.match_reason)
-        n_cache = sum(1 for r in f.resolved if r.match_reason == "cache")
-        n_override = sum(1 for r in f.resolved if r.match_reason == "override")
         console.print(
             f"  [bold]{f.folder_name}[/]  resolved={len(f.resolved)} "
-            f"(matched={n_matched} cache={n_cache} override={n_override}) "
+            f"(from-spotify={sum(r.spotify is not None for r in f.resolved)} "
+            f"longer={sum(r.is_longer_version for r in f.resolved)}) "
             f"unmatched={sum(u.searched for u in f.unmatched)} "
             f"not-looked-up={sum(not u.searched for u in f.unmatched)} copies-skipped={len(f.skipped_copies)}"
         )

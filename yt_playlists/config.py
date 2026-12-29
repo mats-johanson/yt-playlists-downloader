@@ -106,6 +106,22 @@ MATCH_MAX_LENGTH_GAP_S = 10.0               # further off than this is another v
                                             # the words match. Replayed 2026-12-29 over all 509
                                             # Spotify songs: of 498 picks, 8 were further off, all
                                             # wrong versions; most of the rest are within 3 s.
+LONGER_VERSION_MAX_RATIO = 2.5              # When no upload has the song's length, one of the same
+                                            # version may be up to this many times as long. Replayed
+                                            # 2026-12-29 over all 509 Spotify songs with every upload
+                                            # of the right length hidden: it picks for 70, at most 2.43
+                                            # times as long. Uploads that only the title rules stop
+                                            # (whole EPs, 1-hour loops) begin at 3.05 times.
+TITLE_FILLER_WORDS = frozenset((
+    # What a title may say without being about another song or version. Any other word that only
+    # one side has rules out a longer version ("Wanna(Catchment) Vs Jack(Breach)" is a mashup), and
+    # makes an upload from SoundCloud or the user's own playlists need a near-exact length.
+    # Not "ep" or "album": those hold several songs. Not "extended": some are fans' own edits.
+    "a", "and", "feat", "featuring", "ft", "the", "with",
+    "audio", "hd", "hq", "lyric", "lyrics", "music", "official", "video", "visualiser", "visualizer",
+    "12", "full", "mix", "mixed", "original", "remaster", "remastered", "version",
+    "download", "free", "now", "out", "premiere",
+))
 MATCH_WRONG_SOUND_WORDS = (
     # Same length as the song but never the song, so refused outright, not just ranked lower.
     # Any word starting like this counts ("Karaokeversion", "Instrumentals", "минусовка").
@@ -125,9 +141,14 @@ MATCH_THRESHOLD = 70.0                      # below this -> unmatched.
                                             # 70 keeps the 0.4 artist_sim relaxation while
                                             # requiring corroborating signal strength.
 
+# What to ask yt-dlp for: the best sound, but never SoundCloud's 30-second preview.
+AUDIO_FORMAT = "bestaudio[format_id!*=preview]/best[format_id!*=preview]"
+
 YT_SEARCH_CANDIDATES = 10                   # one page of YouTube results, so no slower than 5
 
-# --- Waiting when YouTube doesn't answer (backoff.py) ---
+SOUNDCLOUD_SEARCH_CANDIDATES = 10
+
+# --- Waiting when a site doesn't answer (backoff.py) ---
 # Each pause is followed by one test; a failed test starts the next pause, an answer
 # starts the list over. Past the last pause, or MAX_WAIT in all, the run stops asking.
 
@@ -136,6 +157,12 @@ YT_SEARCH_CANDIDATES = 10                   # one page of YouTube results, so no
 # 509 songs matched from nothing took ~560 searches and weren't refused.
 SEARCH_PAUSES_S = (60, 120, 240, 480)
 SEARCH_MAX_WAIT_S = 30 * 60
+
+# SoundCloud, asked only for the few songs YouTube doesn't have. It allows ~600 requests per
+# 10 minutes (yt-dlp's wording) and a song takes ~10, so these are not expected to be used; short,
+# so that SoundCloud being down costs a run little.
+SOUNDCLOUD_PAUSES_S = (60, 120)
+SOUNDCLOUD_MAX_WAIT_S = 3 * 60
 
 # Downloads. YouTube limits a client without a sign-in "for up to an hour" (yt-dlp's wording),
 # at ~300 videos or ~1000 page requests an hour (yt-dlp wiki, Extractors). The pauses add up to
@@ -201,13 +228,6 @@ DOUBLES_MAX_LENGTH_GAP_S = 2.0
 # never deleted. Not next to OUTPUT_ROOT: Traktor's music folder is ~/Music/Download,
 # and it would import them back.
 REMOVED_FILES_ROOT = Path(os.environ.get("REMOVED_FILES_ROOT") or Path.home() / "Music")
-
-# --- archive prefix (generalized, parameterized) ---
-
-# yt-dlp writes archive lines as "<extractor> <video_id>".
-# Set per extractor; we currently only target YouTube via yt-dlp.
-YTDLP_ARCHIVE_PREFIX = "youtube"
-
 
 # --- dirs ---
 

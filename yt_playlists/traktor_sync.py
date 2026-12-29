@@ -26,9 +26,9 @@ from pathlib import Path
 from rich.console import Console
 
 from .discovery_dates import DiscoveryDates
-from .local_files import video_id_from_purl
 from .purl_index import PurlIndex
 from .traktor_playlists import BOOT_VOLUME
+from .uploads import video_id_in_link
 
 
 def is_traktor_running() -> bool:
@@ -166,7 +166,7 @@ def _purl_to_video_id(mp3: Path) -> str | None:
          "-of", "default=nokey=1:noprint_wrappers=1", str(mp3)],
         capture_output=True, text=True
     )
-    return video_id_from_purl((res.stdout or "").strip())
+    return video_id_in_link((res.stdout or "").strip())
 
 
 def _iso_to_traktor_date(iso: str) -> str | None:

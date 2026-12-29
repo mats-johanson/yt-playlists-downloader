@@ -139,6 +139,47 @@ def test_youtube_copy_is_kept_when_spotify_pick_is_dead():
     assert folder.skipped_copies == []
 
 
+def test_other_upload_of_the_longer_version_a_spotify_song_got_is_skipped():
+    short = _meta("wanna", artist="Catchment", title="Wanna", duration_ms=204_000)
+    longer = ResolvedTrack(video_id="full", spotify=short, length_s=342)
+    other_upload = _video("other_full", "Catchment - Wanna", 345)
+    folder = _plan([(_spotify_dpl("Happy"), [longer], [])], [_yt_dpl("Happy", [other_upload])])[0]
+    assert [r.video_id for r in folder.resolved] == ["full"]
+    assert [(c.video, c.spotify) for c in folder.skipped_copies] == [(other_upload, short)]
+
+
+def test_longer_version_in_the_youtube_playlist_is_kept_when_the_spotify_song_has_the_right_length():
+    short = ResolvedTrack(video_id="short", spotify=_meta("wanna", "Catchment", "Wanna", 204_000), length_s=204)
+    folder = _plan([(_spotify_dpl("Happy"), [short], [])], [_yt_dpl("Happy", [_video("full", "Catchment - Wanna", 345)])])[0]
+    assert {r.video_id for r in folder.resolved} == {"short", "full"}
+
+
+def _songs(folder):
+    return [(r.spotify.spotify_id, r.video_id) for r in folder.resolved]
+
+
+def test_longer_version_is_left_out_when_the_spotify_playlist_has_the_full_song_too():
+    short = ResolvedTrack("full", spotify=_meta("short", "Catchment", "Wanna", 204_000), length_s=342)
+    long = ResolvedTrack("topic", spotify=_meta("long", "Catchment", "Wanna - Original Mix", 342_000))
+    folder = _plan([(_spotify_dpl("Happy"), [short, long], [])], [])[0]
+    assert _songs(folder) == [("long", "topic")]
+    assert [(c.video.video_id, c.spotify.spotify_id) for c in folder.skipped_copies] == [("full", "long")]
+
+
+def test_longer_version_stays_when_the_full_songs_own_upload_is_gone():
+    short = ResolvedTrack("full", spotify=_meta("short", "Catchment", "Wanna", 204_000), length_s=342)
+    long = ResolvedTrack("gone", spotify=_meta("long", "Catchment", "Wanna", 342_000))
+    folder = _plan([(_spotify_dpl("Happy"), [short, long], [])], [], is_known_dead=lambda v: v == "gone")[0]
+    assert ("short", "full") in _songs(folder)
+
+
+def test_two_short_versions_that_got_the_same_full_song_come_once():
+    songs = [ResolvedTrack(v, spotify=_meta(i, "Catchment", "Wanna", ms), length_s=s)
+             for v, i, ms, s in (("a", "single", 204_000, 342), ("b", "album", 210_000, 345))]
+    folder = _plan([(_spotify_dpl("Happy"), songs, [])], [])[0]
+    assert _songs(folder) == [("single", "a")]
+
+
 def test_youtube_copy_is_only_skipped_within_its_own_folder():
     sresolved = [ResolvedTrack(video_id="glue_spotify_pick", spotify=_GLUE)]
     ydpl = _yt_dpl("Other", [_GLUE_OTHER_UPLOAD])

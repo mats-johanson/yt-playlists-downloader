@@ -1,7 +1,7 @@
 """Provider-agnostic downloader.
 
 Eats `PlannedFolder` instances: a list of `ResolvedTrack`s that already point
-at concrete YouTube video IDs, plus a pre-built per-video info_dict override
+at concrete uploads, plus a pre-built per-video info_dict override
 map (`folder.info_overrides()`). The downloader doesn't know what source the
 overrides came from — Spotify, MusicBrainz, hand-written, whatever.
 
@@ -103,7 +103,8 @@ class Downloader:
         whole yt-dlp run when nothing is new.
         """
         archived = read_archive(self._archive_for(folder))
-        all_video_ids = [r.video_id for r in folder.resolved if r.video_id]
+        # Two Spotify songs may share an upload; the second try would count as failed.
+        all_video_ids = list(dict.fromkeys(r.video_id for r in folder.resolved if r.video_id))
         not_yet_downloaded = filter_new(all_video_ids, archived)
         known_dead = {v for v in not_yet_downloaded if self._unavailable.is_known_dead(v)}
         spotify_by_video = folder.spotify_id_by_video()
@@ -130,12 +131,8 @@ class Downloader:
         attempted = {r.video_id for r in folder.resolved if r.video_id}
         if not attempted:
             return
-        dead_urls = {
-            e.url.rsplit("v=", 1)[-1]
-            for e in self._unavailable.entries()
-            if e.playlist == folder.folder_name
-        }
-        for video_id in attempted & dead_urls:
+        dead = {e.video_id for e in self._unavailable.entries() if e.playlist == folder.folder_name}
+        for video_id in attempted & dead:
             self._cache.evict_by_video_id(video_id)
 
     def download_all(self, folders: list[PlannedFolder]) -> list[PlaylistOutcome]:

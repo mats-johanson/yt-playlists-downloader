@@ -293,7 +293,7 @@ def _run(args: argparse.Namespace, console: Console, run_id: str) -> int:
             console, spotify_discovered, cache, discovery_dates
         )
 
-    spotify_resolved = pipeline.resolve_spotify(spotify_discovered)
+    spotify_resolved = pipeline.resolve_spotify(spotify_discovered, youtube_discovered)
     folders = pipeline.plan(spotify_resolved, youtube_discovered)
     render_discovered(console, folders)
 
@@ -309,7 +309,7 @@ def _run(args: argparse.Namespace, console: Console, run_id: str) -> int:
             dashboard=dashboard,
             unavailable=unavailable,
             cache=cache,
-            backoff=download_backoff(on_pause=pause_announcer(console)),
+            backoff=download_backoff(on_pause=pause_announcer(console, "YouTube or SoundCloud")),
             debug=args.debug,
         )
         outcomes = pipeline.download(folders, downloader=downloader)

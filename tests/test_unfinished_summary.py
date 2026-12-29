@@ -9,7 +9,8 @@ from rich.console import Console
 from yt_playlists.dashboard import pause_announcer
 from yt_playlists.failures import Failure
 from yt_playlists.outcomes import OutcomeReason, PlaylistOutcome
-from yt_playlists.summary import render_unfinished
+from yt_playlists.summary import render_longer_versions, render_unfinished
+from yt_playlists.tracks import PlannedFolder, ResolvedTrack, SpotifyTrackMeta
 
 
 def _shown(render):
@@ -57,5 +58,22 @@ def test_failed_songs_and_unread_playlists_are_listed():
     (300, Failure.UNCLEAR, ("in a row", "5 min")),
 ])
 def test_a_wait_says_why_and_how_long(seconds, failure, says):
-    text = _shown(lambda c: pause_announcer(c)(seconds, failure))
+    text = _shown(lambda c: pause_announcer(c, "YouTube")(seconds, failure))
     assert all(part in text for part in says)
+
+
+def test_a_wait_for_soundcloud_does_not_blame_youtube():
+    text = _shown(lambda c: pause_announcer(c, "SoundCloud")(60, Failure.REFUSED))
+    assert "SoundCloud asked us to slow down" in text and "YouTube" not in text
+
+
+def test_songs_that_came_longer_are_named_once_with_both_lengths():
+    def song(title, length_s):
+        spotify = SpotifyTrackMeta(title, title, "Jeigo", "", 232_258, False)
+        return ResolvedTrack("v", spotify=spotify, length_s=length_s)
+
+    folders = [PlannedFolder(name, "x", resolved=[song("FS Melody", 435), song("Other", 233)]) for name in ("Deep", "Cool")]
+    text = _shown(lambda c: render_longer_versions(c, folders))
+    assert text.count("Jeigo — FS Melody (7:15 instead of 3:52)") == 1
+    assert "Other" not in text
+    assert _shown(lambda c: render_longer_versions(c, [])) == ""

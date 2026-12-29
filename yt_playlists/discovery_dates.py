@@ -37,7 +37,7 @@ SCHEMA_VERSION = 1
 
 
 class DiscoveryDates:
-    """Thread-safe persistent map keyed by YouTube video id."""
+    """Thread-safe persistent map keyed by upload id (`uploads.py`)."""
 
     def __init__(self, path: Path):
         self._path = path

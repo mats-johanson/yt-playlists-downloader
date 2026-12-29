@@ -1,21 +1,16 @@
 from __future__ import annotations
 
 import logging
-import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from . import uploads
 from .failures import Failure, failure_in
 from .run_log import event
 
 _log = logging.getLogger(__name__)
 
-# Parses yt-dlp error log lines like "[youtube] dQw4w9WgXcQ: Video unavailable".
-# This is yt-dlp's user-facing log format and has been stable through the
-# 202x.x line — but it IS a log string, not an API. If yt-dlp ever changes
-# the bracket/colon convention, unavailable videos silently stop being captured.
-_VIDEO_ID_RE = re.compile(r"\[youtube\]\s+([A-Za-z0-9_-]{6,}):")
 # Of the problems a video itself has (`Failure.VIDEO`), the ones we treat as
 # PERMANENT, not transient. The whole point of the persistent ledger is to never
 # retry these; mis-tagging a transient failure as permanent is the regression
@@ -33,9 +28,13 @@ _PERMANENT_DEATH_PHRASES = (
 
 @dataclass(frozen=True)
 class UnavailableVideo:
-    """One video that failed in the current run. Identified by playlist + URL only."""
+    """One upload that couldn't be had in the current run."""
     playlist: str
-    url: str
+    video_id: str
+
+    @property
+    def url(self) -> str:
+        return uploads.page_url(self.video_id)
 
 
 class UnavailableTracker:
@@ -79,21 +78,12 @@ class UnavailableTracker:
         with self._lock:
             return video_id in self._dead_ids
 
-    def record_error(self, playlist: str, message: str) -> None:
+    def record_error(self, playlist: str, video_id: str, message: str) -> None:
         if failure_in([message]) is not Failure.VIDEO:
             return
 
-        match = _VIDEO_ID_RE.search(message)
-        if not match:
-            return
-        video_id = match.group(1)
-
-        entry = UnavailableVideo(
-            playlist=playlist,
-            url=f"https://www.youtube.com/watch?v={video_id}",
-        )
         with self._lock:
-            self._entries.append(entry)
+            self._entries.append(UnavailableVideo(playlist, video_id))
         event(_log, "unavailable", level=logging.WARNING, folder=playlist, video=video_id)
 
         if self._is_permanent(message):

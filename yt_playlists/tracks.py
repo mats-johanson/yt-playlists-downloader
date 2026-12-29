@@ -1,22 +1,26 @@
 """Typed track states.
 
-`Candidate`     — one YouTube video as a flat listing (search result or
-                    playlist entry) describes it.
+`Candidate`       — one upload as a flat listing (search result or playlist
+                    entry) describes it.
 `UnresolvedTrack` — incoming from a source (Spotify with metadata, or YouTube
                     with a direct video).
-`ResolvedTrack`   — paired with a confirmed YouTube video id, optionally
+`ResolvedTrack`   — paired with the upload to download, optionally
                     carrying Spotify metadata to override yt-dlp's title parser.
 `Unmatched`       — Spotify track the matcher couldn't resolve; logged.
-`SkippedCopy`     — YouTube-playlist video left out because the same-named
+`SkippedCopy`     — upload left out because the same-named
                     Spotify playlist already has that recording; logged.
 
 Distinct types so the matcher's signature is
 `UnresolvedTrack → ResolvedTrack | Unmatched`. No None-checks.
+
+A `video_id` is an upload on YouTube or SoundCloud; `uploads.py` knows which.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+
+from . import config, uploads
 
 
 @dataclass(frozen=True)
@@ -33,7 +37,7 @@ class Candidate:
     def from_flat_entry(cls, entry: dict) -> Candidate:
         duration = entry.get("duration")
         return cls(
-            video_id=entry["id"],
+            video_id=uploads.video_id_of(entry),
             title=entry.get("title") or "",
             uploader=entry.get("uploader") or entry.get("channel"),
             duration_s=float(duration) if duration is not None else None,
@@ -63,6 +67,10 @@ class SpotifyTrackMeta:
     def duration_s(self) -> float:
         return self.duration_ms / 1000
 
+    def lasting(self, seconds: float) -> SpotifyTrackMeta:
+        """The same song in another length."""
+        return replace(self, duration_ms=round(seconds * 1000))
+
 
 @dataclass(frozen=True)
 class UnresolvedTrack:
@@ -89,12 +97,36 @@ class UnresolvedTrack:
 
 @dataclass(frozen=True)
 class ResolvedTrack:
-    """Bound to a concrete YouTube video. Carries optional Spotify metadata override."""
+    """Bound to a concrete upload. Carries optional Spotify metadata override."""
 
     video_id: str
     spotify: SpotifyTrackMeta | None = None    # if from Spotify path
     match_score: float | None = None
-    match_reason: str | None = None            # e.g. "override" | "cache" | "matched"
+    match_reason: str | None = None            # why this upload; for the log
+    length_s: float | None = None              # the upload's; None when nobody looked
+
+    @property
+    def is_longer_version(self) -> bool:
+        """Nobody had the Spotify song in its own length, so a longer version was taken."""
+        return (
+            self.spotify is not None
+            and self.length_s is not None
+            and self.length_s - self.spotify.duration_s > config.MATCH_MAX_LENGTH_GAP_S
+        )
+
+    @property
+    def recording(self) -> SpotifyTrackMeta | None:
+        """The Spotify song as it will sound: to tell whether another upload is the same,
+        a longer version has to be compared by its own length."""
+        return self.spotify.lasting(self.length_s) if self.is_longer_version else self.spotify
+
+    def as_upload(self) -> Candidate:
+        """A Spotify song's pick, described by what Spotify says about the song."""
+        return Candidate(
+            video_id=self.video_id,
+            title=f"{self.spotify.artist} - {self.spotify.title}",
+            duration_s=self.length_s if self.length_s is not None else self.spotify.duration_s,
+        )
 
 
 @dataclass(frozen=True)
@@ -105,12 +137,12 @@ class Unmatched:
     best_candidate_video_id: str | None
     best_score: float
     reason: str
-    searched: bool = True      # False: YouTube didn't answer, so the next run looks again
+    searched: bool = True      # False: a site didn't answer, so the next run looks again
 
 
 @dataclass(frozen=True)
 class SkippedCopy:
-    """YouTube-playlist video that is the same recording as a Spotify song in
+    """Upload that is the same recording as a Spotify song in
     the same folder; the Spotify song's own video is downloaded instead."""
 
     video: Candidate
@@ -127,7 +159,7 @@ class PlannedFolder:
     resolved       : the tracks we'll hand to yt-dlp
     merge_note     : not None when multiple sources contributed to this folder;
                      surfaced in dashboard / summary
-    skipped_copies : YouTube-playlist videos left out as copies of the
+    skipped_copies : uploads left out as copies of the
                      folder's Spotify songs; surfaced in summary + run log
     """
 

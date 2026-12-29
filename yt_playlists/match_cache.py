@@ -1,4 +1,4 @@
-"""Persistent cache of Spotify-track → YouTube-video resolutions.
+"""Persistent cache of Spotify-track → upload resolutions.
 
 Schema-versioned envelope so format changes don't silently corrupt past data.
 Incremental atomic writes so a 429 mid-resolve doesn't lose hours of work.
@@ -13,6 +13,7 @@ JSON shape:
       "video_id": "<video_id>",
       "match_score": 89.4,
       "match_reason": "matched",
+      "length_s": 270.0,              (the upload's; missing when unknown)
       "spotify": { ... SpotifyTrackMeta ... }
     },
     ...
@@ -71,6 +72,7 @@ class MatchCache:
             spotify=spotify,
             match_score=entry.get("match_score"),
             match_reason=entry.get("match_reason"),
+            length_s=entry.get("length_s"),
         )
 
     def put(self, resolved: ResolvedTrack) -> None:
@@ -82,6 +84,8 @@ class MatchCache:
             "match_reason": resolved.match_reason,
             "spotify": dataclasses.asdict(resolved.spotify),
         }
+        if resolved.length_s is not None:
+            entry["length_s"] = resolved.length_s
         with self._lock:
             self._entries[resolved.spotify.spotify_id] = entry
             self._write_atomic()
@@ -92,7 +96,7 @@ class MatchCache:
             self._write_atomic()
 
     def evict_by_video_id(self, video_id: str) -> int:
-        """Evict any entry whose cached YouTube target is `video_id`.
+        """Evict any entry whose cached upload is `video_id`.
 
         Called when a video turns out to be unavailable at download time so a
         subsequent run doesn't cache-hit the dead id forever. Returns the count

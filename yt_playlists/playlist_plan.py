@@ -13,6 +13,9 @@ not a copy; it merges into that song below. The clean-up after downloading
 moves skipped copies that older versions downloaded out of the folder, so
 `skipped_copies` decides what leaves the library too.
 
+A Spotify song that got a longer version is such a copy as well, when the
+playlist has the full song too: it would come twice.
+
 Dedup video IDs across merged playlists. When the same video appears in
 both a Spotify (resolved) and a YouTube source path, Spotify metadata wins
 (per the user's design call #4).
@@ -31,7 +34,6 @@ from .tracks import (
     PlannedFolder,
     ResolvedTrack,
     SkippedCopy,
-    SpotifyTrackMeta,
     Unmatched,
 )
 
@@ -48,7 +50,7 @@ def plan(
                       tracks already computed.
     youtube_discovered: YouTube DiscoveredPlaylists; each track is already a
                        ResolvedTrack equivalent (direct video id).
-    is_known_dead: whether a video id is known to be gone from YouTube.
+    is_known_dead: whether an upload is known to be gone.
     """
     folders: OrderedDict[str, PlannedFolder] = OrderedDict()
 
@@ -63,6 +65,9 @@ def plan(
             skipped_copies=[],
         )
 
+    for folder in folders.values():
+        _leave_out_full_songs_it_has(folder, is_known_dead)
+
     # After Spotify on purpose: a YouTube playlist's videos are checked against
     # the Spotify songs already absorbed into the same folder.
     for dpl in youtube_discovered:
@@ -72,9 +77,7 @@ def plan(
         spotify_picks = set(folder.spotify_id_by_video()) if folder else set()
         others = [v for v in videos if v.video_id not in spotify_picks]
         own = [v for v in videos if v.video_id in spotify_picks]
-        kept, copies = _split_off_spotify_copies(
-            others, _downloadable_spotify_songs(folder, is_known_dead)
-        )
+        kept, copies = _split_off_spotify_copies(others, _downloadable_spotify_songs(folder, is_known_dead))
         _absorb(
             folders,
             folder_name=dpl.folder_name,
@@ -88,30 +91,45 @@ def plan(
     return list(folders.values())
 
 
+def _leave_out_full_songs_it_has(folder: PlannedFolder, is_known_dead: Callable[[str], bool]) -> None:
+    """Of the songs that got a longer version, keep those whose full song isn't in `folder` already."""
+    kept = [r for r in folder.resolved if not r.is_longer_version]
+    for stand_in in (r for r in folder.resolved if r.is_longer_version):
+        full_song = next((
+            k for k in kept
+            if not is_known_dead(k.video_id) and is_same_recording(stand_in.recording, k.as_upload())
+        ), None)
+        if full_song is None:
+            kept.append(stand_in)
+        elif full_song.video_id != stand_in.video_id:
+            folder.skipped_copies.append(SkippedCopy(video=stand_in.as_upload(), spotify=full_song.spotify))
+    folder.resolved = kept
+
+
 def _downloadable_spotify_songs(
     folder: PlannedFolder | None, is_known_dead: Callable[[str], bool]
-) -> list[SpotifyTrackMeta]:
+) -> list[ResolvedTrack]:
     if folder is None:
         return []
     return [
-        r.spotify
+        r
         for r in folder.resolved
         if r.spotify is not None and not is_known_dead(r.video_id)
     ]
 
 
 def _split_off_spotify_copies(
-    videos: list[Candidate], spotify_songs: list[SpotifyTrackMeta]
+    videos: list[Candidate], spotify_songs: list[ResolvedTrack]
 ) -> tuple[list[Candidate], list[SkippedCopy]]:
     """Return (videos to download, videos that copy one of `spotify_songs`)."""
     kept: list[Candidate] = []
     copies: list[SkippedCopy] = []
     for video in videos:
-        song = next((s for s in spotify_songs if is_same_recording(s, video)), None)
+        song = next((s for s in spotify_songs if is_same_recording(s.recording, video)), None)
         if song is None:
             kept.append(video)
         else:
-            copies.append(SkippedCopy(video=video, spotify=song))
+            copies.append(SkippedCopy(video=video, spotify=song.spotify))
     return kept, copies
 
 

@@ -1,4 +1,4 @@
-"""Spotify track → YouTube video resolution.
+"""Spotify track → upload resolution.
 
 Split into:
 - `score(track, candidates) -> Match | NoMatch`  — pure function; testable
@@ -6,6 +6,10 @@ Split into:
 - `resolve(track, search_fn) -> ResolvedTrack | Unmatched` — thin I/O wrapper.
 - `is_same_recording(track, candidate) -> bool` — stricter pure check for
   "this YouTube-playlist video is a copy of that Spotify song".
+- `is_certainly_same_recording(track, candidate) -> bool` — stricter still: good
+  enough to download an upload that no YouTube search found for the song.
+- `is_same_version_but_longer(track, candidate) -> bool` — what `resolve` settles
+  for when nobody has the right length.
 
 `resolve` asks YouTube for the song's ISRC first: the code that names one exact
 recording, which YouTube indexes for uploads that labels deliver. Only when that
@@ -22,7 +26,7 @@ from __future__ import annotations
 import math
 import re
 import unicodedata
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from . import config
@@ -36,6 +40,7 @@ _SUFFIX_DASH_RE = re.compile(r"\s+-\s+.*$")  # " - 2019 Remaster", " - Live", et
 _FEATURING_RE = re.compile(r"\s+(?:feat|ft|featuring)\b.*?(?=\s-\s|$)", re.IGNORECASE)
 _BRACKETED_GUEST_RE = re.compile(r"[\(\[]\s*(?:feat|ft|featuring|with)\b[^\)\]]*[\)\]]", re.IGNORECASE)
 _PART_RE = re.compile(r"\bpart\s*(\d+|[ivx]+)\b")
+_YEAR_RE = re.compile(r"(?:19|20)\d\d")
 _APOSTROPHES = str.maketrans("", "", "'’‘ʼ`´")
 _SPELLED_OUT = {"pt": "part"}
 
@@ -104,22 +109,29 @@ def _individual_artists(track: SpotifyTrackMeta) -> list[str]:
     return [_PARENTHETICAL_RE.sub("", a).strip() or a for a in names if a]
 
 
-def build_search_queries(track: SpotifyTrackMeta) -> list[str]:
-    """Word searches for `track`, in the order to try them, without repeats.
+def name_queries(track: SpotifyTrackMeta) -> list[str]:
+    """Word searches for `track` that work on any site, in the order to try them.
 
     The full title finds the right mix; the bare song name finds uploads that
-    don't spell the version the way Spotify does; the last one reaches the
-    artist's automatic channel, which the others often miss for lesser-known songs.
+    don't spell the version the way Spotify does.
     """
     song = strip_for_search(track.title)
     if not song:
         return []
+    return _without_repeats(f"{track.artist} {track.title}", f"{track.artist} {song}")
+
+
+def build_search_queries(track: SpotifyTrackMeta) -> list[str]:
+    """`name_queries`, then one that reaches the artist's automatic YouTube channel,
+    which the others often miss for lesser-known songs."""
+    by_name = name_queries(track)
+    if not by_name:
+        return []
     main_artist = next(iter(_individual_artists(track)), "")
-    queries = (
-        f"{track.artist} {track.title}",
-        f"{track.artist} {song}",
-        f"{song} {main_artist} Topic",
-    )
+    return _without_repeats(*by_name, f"{strip_for_search(track.title)} {main_artist} Topic")
+
+
+def _without_repeats(*queries: str) -> list[str]:
     return list(dict.fromkeys(" ".join(q.split()) for q in queries))
 
 
@@ -228,7 +240,10 @@ def _refusal(track: SpotifyTrackMeta, scored: _Score) -> str | None:
     if gap is None:
         return "closest upload has no known length"
     if gap > config.MATCH_MAX_LENGTH_GAP_S:
-        return f"closest upload is {candidate.duration_s:.0f} s long, the song {track.duration_s:.0f} s"
+        lengths = f"closest upload is {candidate.duration_s:.0f} s long, the song {track.duration_s:.0f} s"
+        if _may_be_longer_version(track, candidate) and not is_same_version_but_longer(track, candidate):
+            return f"{lengths}, and its title doesn't say it's the same version"
+        return lengths
     if added := _only_in_video(_wrong_sounds, track, candidate):
         return f"closest upload has another sound ({', '.join(sorted(added))})"
     if missing := _wrong_sounds(track.title) - _wrong_sounds(candidate.title):
@@ -283,6 +298,57 @@ def is_same_recording(track: SpotifyTrackMeta, candidate: Candidate) -> bool:
         and bool(_name_outside_brackets(track.title))     # "(Intro)" alone says too little
         and not _is_another_artists_channel(track, candidate)
     )
+
+
+def is_certainly_same_recording(track: SpotifyTrackMeta, candidate: Candidate) -> bool:
+    """`is_same_recording`, strict enough to download `candidate` as the song.
+
+    For uploads no YouTube search found for it: the user's playlists hold other
+    songs too, and on SoundCloud anyone uploads anything. If the title has words
+    nothing explains ("Re-Fix", "Groove Express"), the upload has to name the
+    artist and be as long as the song almost to the second.
+    """
+    if not is_same_recording(track, candidate):
+        return False
+    return not _unexplained_words(track, candidate) or (
+        _names_artist(track, candidate)
+        and _length_gap(track, candidate) <= config.SAME_RECORDING_TITLE_ONLY_MAX_GAP_S
+    )
+
+
+def is_same_version_but_longer(track: SpotifyTrackMeta, candidate: Candidate) -> bool:
+    """Spotify often has a shortened version where YouTube has just the full one.
+
+    Without the length to go by, the titles have to settle it: the artist, and
+    no word on either side that tells of another version or another song.
+    """
+    return (
+        _may_be_longer_version(track, candidate)
+        and _core_title_covered(track, candidate)
+        and _names_artist(track, candidate)
+        and not _versions_differ(track, candidate)
+        and not _telling_words(_whose_version(track.title) - tokens(candidate.title))
+        and not _unexplained_words(track, candidate)
+    )
+
+
+def _may_be_longer_version(track: SpotifyTrackMeta, candidate: Candidate) -> bool:
+    """By its length alone."""
+    if candidate.duration_s is None or track.duration_s <= 0:
+        return False
+    shortest = track.duration_s + config.MATCH_MAX_LENGTH_GAP_S
+    return shortest < candidate.duration_s <= track.duration_s * config.LONGER_VERSION_MAX_RATIO
+
+
+def _unexplained_words(track: SpotifyTrackMeta, candidate: Candidate) -> set[str]:
+    """Words of the video title that Spotify's title and artist don't have. The album
+    explains nothing: an upload called like the album may hold several of its songs."""
+    return _telling_words(tokens(candidate.title) - tokens(f"{track.title} {track.artist}"))
+
+
+def _telling_words(words: set[str]) -> set[str]:
+    """`words` without years and those any video title may carry."""
+    return {word for word in words - config.TITLE_FILLER_WORDS if not _YEAR_RE.fullmatch(word)}
 
 
 def _length_gap(track: SpotifyTrackMeta, candidate: Candidate) -> float | None:
@@ -344,35 +410,91 @@ def _part_numbers(title: str) -> set[str]:
 # ---------------------------------------------------------------------------
 
 SearchFn = Callable[[str, int], list[Candidate]]
+FindFn = Callable[[SpotifyTrackMeta], Candidate | None]
 
 
 def resolve(
     track: SpotifyTrackMeta,
     search_fn: SearchFn,
+    *,
+    own_uploads: Sequence[Candidate],
+    find_on_soundcloud: FindFn,
 ) -> ResolvedTrack | Unmatched:
-    """Search YouTube for `track` until the exact recording turns up; failing
-    that, take the best other version of the right length.
+    """The upload to download for `track`: the first of these there is.
+
+    1. the exact recording on YouTube, by its code, then by words;
+    2. the exact recording in the user's own YouTube playlists (`own_uploads`);
+    3. another version of the right length on YouTube;
+    4. the exact recording on SoundCloud;
+    5. a longer version: the user's own, else the shortest on YouTube.
 
     `search_fn(query, n_candidates) -> list[Candidate]` is injected so tests
     can supply fixture data. It raises when YouTube doesn't answer; an empty
-    list means YouTube has nothing.
+    list means YouTube has nothing. `find_on_soundcloud` raises likewise.
     """
     by_code = _find_by_recording_code(track, search_fn)
     if by_code is not None:
         return by_code
+    best, seen = _search_by_words(track, search_fn)
+    if best is not None and is_same_recording(track, best.candidate):
+        return _matched_by_words(track, best)
+    if own := find_in_own_playlists(track, own_uploads):
+        return own
+    if best is not None:
+        return _matched_by_words(track, best)
+    if upload := find_on_soundcloud(track):
+        return _matched(track, upload, "found on SoundCloud")
+    if longer := _longer_version(track, [s.candidate for s in seen], own_uploads):
+        return _matched(
+            track, longer, f"longer version ({longer.duration_s:.0f} s, the song {track.duration_s:.0f} s)"
+        )
+    return _unmatched(track, seen)
 
+
+def find_in_own_playlists(track: SpotifyTrackMeta, own_uploads: Sequence[Candidate]) -> ResolvedTrack | None:
+    """The exact recording, if the user has it in a YouTube playlist."""
+    own = next((c for c in own_uploads if is_certainly_same_recording(track, c)), None)
+    return _matched(track, own, "in one of your YouTube playlists") if own else None
+
+
+def _search_by_words(track: SpotifyTrackMeta, search_fn: SearchFn) -> tuple[_Score | None, list[_Score]]:
+    """(best, everything seen). best: the exact recording, as soon as a search finds
+    it, else the best other version of the right length."""
     seen: list[_Score] = []
     other_version: _Score | None = None
     for query in build_search_queries(track):
         best, ranked = score(track, search_fn(query, config.YT_SEARCH_CANDIDATES))
+        seen += ranked
         if best is not None and is_same_recording(track, best.candidate):
-            return _matched_by_words(track, best)
+            return best, seen
         if best is not None and (other_version is None or best.score > other_version.score):
             other_version = best
-        seen += ranked
-    if other_version is not None:
-        return _matched_by_words(track, other_version)
-    return _unmatched(track, seen)
+    return other_version, seen
+
+
+def _longer_version(
+    track: SpotifyTrackMeta, found: Sequence[Candidate], own_uploads: Sequence[Candidate]
+) -> Candidate | None:
+    """The user's own upload goes first, or the folder would get theirs and another.
+    One that doesn't name the artist is recognised by the length of the one found."""
+    if own := _shortest_longer_version(track, own_uploads):
+        return own
+    shortest = _shortest_longer_version(track, found)
+    if shortest is None:
+        return None
+    full_song = track.lasting(shortest.duration_s)
+    return next((c for c in own_uploads if is_certainly_same_recording(full_song, c)), shortest)
+
+
+def _shortest_longer_version(track: SpotifyTrackMeta, uploads: Sequence[Candidate]) -> Candidate | None:
+    longer = [c for c in uploads if is_same_version_but_longer(track, c)]
+    return min(longer, key=lambda c: c.duration_s, default=None)
+
+
+def _matched(track: SpotifyTrackMeta, upload: Candidate, reason: str) -> ResolvedTrack:
+    return ResolvedTrack(
+        video_id=upload.video_id, spotify=track, match_reason=reason, length_s=upload.duration_s,
+    )
 
 
 def _matched_by_words(track: SpotifyTrackMeta, best: _Score) -> ResolvedTrack:
@@ -384,6 +506,7 @@ def _matched_by_words(track: SpotifyTrackMeta, best: _Score) -> ResolvedTrack:
             f"matched artist_sim={best.artist_sim:.2f} title_sim={best.title_sim:.2f} "
             f"duration_sim={best.duration_sim:.2f} penalty={best.penalty:.1f}"
         ),
+        length_s=best.candidate.duration_s,
     )
 
 
@@ -404,11 +527,7 @@ def _find_by_recording_code(track: SpotifyTrackMeta, search_fn: SearchFn) -> Res
             and (_core_title_covered(track, candidate) or _names_artist(track, candidate))
             and not _only_in_video(_wrong_sounds, track, candidate)
         ):
-            return ResolvedTrack(
-                video_id=candidate.video_id,
-                spotify=track,
-                match_reason=f"matched recording code {track.isrc}",
-            )
+            return _matched(track, candidate, f"matched recording code {track.isrc}")
     return None
 
 
