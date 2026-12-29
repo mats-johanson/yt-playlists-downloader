@@ -26,14 +26,16 @@ class YDLLogger:
         self,
         context: str,
         *,
-        on_error: Callable[[str, str], None] | None = None,
+        on_error: Callable[[str], None] | None = None,
+        on_warning: Callable[[str], None] | None = None,
         spotify_by_video: dict[str, str] | None = None,
     ):
         """context: the folder being downloaded, or what is being searched.
-        on_error: also told about every error (the unavailable-video tracker).
+        on_error, on_warning: also told about every one.
         spotify_by_video: video id → Spotify track id, for tagging lines."""
         self._context = context
         self._on_error = on_error
+        self._on_warning = on_warning
         self._spotify_by_video = spotify_by_video or {}
 
     def debug(self, msg: str) -> None:
@@ -48,11 +50,13 @@ class YDLLogger:
 
     def warning(self, msg: str) -> None:
         self._write(logging.WARNING, msg)
+        if self._on_warning is not None:
+            self._on_warning(msg)
 
     def error(self, msg: str) -> None:
         self._write(logging.ERROR, msg)
         if self._on_error is not None:
-            self._on_error(self._context, msg)
+            self._on_error(msg)
 
     def _write(self, level: int, msg: str) -> None:
         about: dict[str, str] = {}

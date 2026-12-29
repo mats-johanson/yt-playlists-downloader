@@ -1,7 +1,7 @@
 """One-off diagnostic: list every Spotify playlist the auth account can see,
 with its raw description + our tag-match verdict.
 
-Run via:  uv run python diagnose_spotify.py
+Run via:  uv run --env-file .env python diagnose_spotify.py
 """
 
 import html

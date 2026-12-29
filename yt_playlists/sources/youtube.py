@@ -8,6 +8,7 @@ import logging
 from yt_dlp import YoutubeDL
 
 from ..archive import sanitize_name
+from ..backoff import Backoff, NoAnswer, ask
 from ..run_log import event
 from ..tracks import UnresolvedTrack, YtCandidate
 from ..ydl_logger import YDLLogger
@@ -21,6 +22,8 @@ _SCAN_OPTS = {
     "color": "never",          # messages go to the run log, not a terminal
     "force_ipv4": True,
     "skip_download": True,
+    # Without this, a long playlist whose next page comes back incomplete just ends there.
+    "extractor_args": {"youtube": {"raise_incomplete_data": ["1"]}},
 }
 
 
@@ -41,14 +44,25 @@ def _synth_added_at(position: int, total: int, today: _dt.date) -> str:
     return d.isoformat() + "T00:00:00Z"
 
 
+def _read_playlist(url: str) -> dict:
+    with YoutubeDL({**_SCAN_OPTS, "logger": YDLLogger(url)}) as ydl:
+        info = ydl.extract_info(url, download=False)
+    if not info:
+        raise NoAnswer("no playlist info")
+    return info
+
+
 class YouTubeSource:
-    def __init__(self, urls: list[str], *, today: _dt.date | None = None):
+    def __init__(self, urls: list[str], *, backoff: Backoff, today: _dt.date | None = None):
         self._urls = urls
+        self._backoff = backoff
+        self.unread: list[str] = []     # links of the last discover() that couldn't be read
         # Injectable for tests so we don't depend on real `date.today()`.
         self._today = today or _dt.date.today()
 
     def discover(self) -> list[DiscoveredPlaylist]:
         result: list[DiscoveredPlaylist] = []
+        self.unread = []
         for url in self._urls:
             pl = self._scan_one(url)
             if pl is not None:
@@ -57,13 +71,10 @@ class YouTubeSource:
 
     def _scan_one(self, url: str) -> DiscoveredPlaylist | None:
         try:
-            with YoutubeDL({**_SCAN_OPTS, "logger": YDLLogger(url)}) as ydl:
-                info = ydl.extract_info(url, download=False)
-        except Exception as e:  # noqa: BLE001 — one unreadable playlist mustn't stop the run
+            info = ask(self._backoff, url, lambda: _read_playlist(url))
+        except NoAnswer as e:       # one unreadable playlist mustn't stop the run
             event(_log, "scan-failed", level=logging.WARNING, source="youtube", url=url, error=str(e))
-            return None
-        if not info:
-            event(_log, "scan-failed", level=logging.WARNING, source="youtube", url=url, error="no playlist info")
+            self.unread.append(url)
             return None
         title = info.get("title") or "Unknown Playlist"
         pl_id = info.get("id") or url  # fall back to URL as id

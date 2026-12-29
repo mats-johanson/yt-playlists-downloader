@@ -6,6 +6,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from .failures import Failure, failure_in
 from .run_log import event
 
 _log = logging.getLogger(__name__)
@@ -15,23 +16,7 @@ _log = logging.getLogger(__name__)
 # 202x.x line — but it IS a log string, not an API. If yt-dlp ever changes
 # the bracket/colon convention, unavailable videos silently stop being captured.
 _VIDEO_ID_RE = re.compile(r"\[youtube\]\s+([A-Za-z0-9_-]{6,}):")
-_UNAVAILABLE_PHRASES = (
-    "Video unavailable",
-    "Private video",
-    "has been removed",
-)
-_BOT_BLOCK_PHRASES = (
-    "Sign in to confirm",
-    "confirm you're not a bot",
-    "HTTP Error 429",
-    # Treat bare HTTP 403 on a video data fetch as bot-detection too. This is
-    # NOT "the video is dead" — the video might be perfectly fine on YT — it's
-    # YouTube telling our client "you've made too many requests, slow down."
-    # Continuing to attempt downloads just deepens the rate-limit; circuit-
-    # break the run instead and let the user re-run later.
-    "HTTP Error 403",
-)
-# Strict subset of _UNAVAILABLE_PHRASES + extras: failure modes we treat as
+# Of the problems a video itself has (`Failure.VIDEO`), the ones we treat as
 # PERMANENT, not transient. The whole point of the persistent ledger is to never
 # retry these; mis-tagging a transient failure as permanent is the regression
 # to watch for. Add phrases here only if a re-attempt cannot help.
@@ -40,6 +25,7 @@ _PERMANENT_DEATH_PHRASES = (
     "removed for violating",                # ToS violation
     "removed by the user",
     "Private video",                        # without cookies — treat as permanent
+    "confirm your age",                     # needs a YouTube sign-in, which this tool never has
     "copyright",                            # any phrasing of copyright takedown
     "no longer available",                  # generic but always permanent in practice
 )
@@ -53,10 +39,10 @@ class UnavailableVideo:
 
 
 class UnavailableTracker:
-    """Thread-safe collector of unavailable videos and bot-block detections.
+    """Thread-safe collector of unavailable videos.
 
     Two layers of state:
-      - **Per-run** (`_entries`, `_bot_blocked`): cleared by `reset_run_state()`
+      - **Per-run** (`_entries`): cleared by `reset_run_state()`
         at the start of each run; drives the summary report and the
         downloader's cache eviction. Each entry is also an `unavailable` line
         in the run log.
@@ -70,7 +56,6 @@ class UnavailableTracker:
         self.dead_videos_file = dead_videos_file
         self._lock = threading.Lock()
         self._entries: list[UnavailableVideo] = []
-        self._bot_blocked: set[str] = set()
         self._dead_ids: set[str] = self._load_dead_ids()
 
     def _load_dead_ids(self) -> set[str]:
@@ -89,18 +74,13 @@ class UnavailableTracker:
         """Clear per-run state. Does NOT touch the persistent dead-video ledger."""
         with self._lock:
             self._entries.clear()
-            self._bot_blocked.clear()
 
     def is_known_dead(self, video_id: str) -> bool:
         with self._lock:
             return video_id in self._dead_ids
 
     def record_error(self, playlist: str, message: str) -> None:
-        if any(phrase in message for phrase in _BOT_BLOCK_PHRASES):
-            with self._lock:
-                self._bot_blocked.add(playlist)
-
-        if not any(phrase in message for phrase in _UNAVAILABLE_PHRASES):
+        if failure_in([message]) is not Failure.VIDEO:
             return
 
         match = _VIDEO_ID_RE.search(message)
@@ -135,24 +115,6 @@ class UnavailableTracker:
     def _is_permanent(message: str) -> bool:
         lowered = message.lower()
         return any(phrase.lower() in lowered for phrase in _PERMANENT_DEATH_PHRASES)
-
-    def is_bot_blocked(self, playlist: str) -> bool:
-        with self._lock:
-            return playlist in self._bot_blocked
-
-    def bot_blocked_playlists(self) -> set[str]:
-        with self._lock:
-            return set(self._bot_blocked)
-
-    def any_bot_blocked(self) -> bool:
-        """True if any playlist in this run has tripped YouTube's bot-check.
-
-        Used as a global circuit-breaker: once the IP is flagged, further
-        requests just fail the same way and may extend the block, so the
-        downloader stops issuing them.
-        """
-        with self._lock:
-            return bool(self._bot_blocked)
 
     def count_for(self, playlist: str) -> int:
         with self._lock:

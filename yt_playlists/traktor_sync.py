@@ -26,7 +26,9 @@ from pathlib import Path
 from rich.console import Console
 
 from .discovery_dates import DiscoveryDates
+from .local_files import video_id_from_purl
 from .purl_index import PurlIndex
+from .traktor_playlists import BOOT_VOLUME
 
 
 def is_traktor_running() -> bool:
@@ -130,7 +132,7 @@ def _loc_to_path(loc: ET.Element) -> str | None:
     file_ = loc.attrib.get("FILE", "")
     if not dir_ or not file_:
         return None
-    return dir_ + file_ if vol == "Macintosh HD" else f"/Volumes/{vol}{dir_}{file_}"
+    return dir_ + file_ if vol == BOOT_VOLUME else f"/Volumes/{vol}{dir_}{file_}"
 
 
 def _build_path_to_video_id_index(
@@ -164,13 +166,7 @@ def _purl_to_video_id(mp3: Path) -> str | None:
          "-of", "default=nokey=1:noprint_wrappers=1", str(mp3)],
         capture_output=True, text=True
     )
-    url = (res.stdout or "").strip()
-    if not url:
-        return None
-    # purl is "https://www.youtube.com/watch?v=<id>"
-    if "v=" not in url:
-        return None
-    return url.split("v=", 1)[-1].split("&", 1)[0] or None
+    return video_id_from_purl((res.stdout or "").strip())
 
 
 def _iso_to_traktor_date(iso: str) -> str | None:

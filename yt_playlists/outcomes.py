@@ -9,14 +9,17 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import StrEnum
 
+from .failures import Failure
+
 
 class OutcomeReason(StrEnum):
     """Why a playlist's run ended the way it did. Drives summary + dashboard labels."""
 
     DONE = "done"
-    EMPTY = "empty"          # ran, but yt-dlp produced zero songs (every one was archived or filtered)
-    BOT_BLOCKED = "blocked"  # at least one 429 / "confirm you're not a bot" detected
-    ERROR = "error"          # playlist-level failure (auth, geo-block, deleted, network)
+    EMPTY = "empty"          # there were new songs, but not one could be downloaded
+    GAVE_UP = "gave-up"      # waited as long as a run may; the rest is for the next run
+    STOPPED = "stopped"      # by the user
+    ERROR = "error"          # this folder only, e.g. its songs couldn't be written to disk
 
 
 @dataclass(frozen=True)
@@ -24,10 +27,6 @@ class PlaylistOutcome:
     name: str
     songs_done: int
     reason: OutcomeReason
-
-    @property
-    def failed(self) -> bool:
-        # EMPTY means "nothing downloaded but no error" — usually the playlist's
-        # new entries are now unavailable. Not a script failure; rendered as
-        # informational, not alarming.
-        return self.reason in (OutcomeReason.BOT_BLOCKED, OutcomeReason.ERROR)
+    songs_left: int = 0         # still in the queue when the folder ended early
+    songs_failed: int = 0       # tried and not gotten, though the video should be fine
+    gave_up: Failure | None = None      # what the waiting was for, with GAVE_UP

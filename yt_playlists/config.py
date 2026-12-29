@@ -43,7 +43,7 @@ DIAGNOSE_RUN_LOG = LOGS_DIR / "diagnose-resolve.log"
 UNMATCHED_LOG = LOGS_DIR / "unmatched.txt"
 # Persistent video-id ledger. Resists across runs; once a video here, the
 # downloader refuses to attempt it again. Prevents re-spinning on known-dead
-# content (account terminated, copyright, private, geo-block).
+# content (account terminated, copyright, private, age-restricted).
 DEAD_VIDEOS_FILE = LOGS_DIR / "dead-videos.txt"
 # {video_id: {"added_at": ISO-8601, "source_playlist": "..."}}
 # Populated during discover/resolve from Spotify's playlist_items.added_at
@@ -52,6 +52,10 @@ DEAD_VIDEOS_FILE = LOGS_DIR / "dead-videos.txt"
 # the library sorts by user discovery order, not by Traktor scan order.
 DISCOVERY_DATES = LOGS_DIR / "discovery-dates.json"
 
+# Traktor's library file: --sync-traktor-dates writes it; the clean-up reads its
+# playlists so it never moves a file one of them uses. --traktor-nml overrides.
+TRAKTOR_NML = Path.home() / "Documents" / "Native Instruments" / "Traktor 3.11.1" / "collection.nml"
+
 USER_CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "yt-playlists"
 SPOTIFY_TOKEN_FILE = USER_CONFIG_DIR / "spotify-token.json"
 
@@ -59,10 +63,10 @@ SPOTIFY_TOKEN_FILE = USER_CONFIG_DIR / "spotify-token.json"
 
 PARALLEL_JOBS = 10
 FRAGMENT_CONCURRENCY = 2
-SCAN_STAGGER_SECONDS = 0.5
 DOWNLOAD_STAGGER_SECONDS = 1.0
 RESOLVE_PARALLEL = 8                    # matcher workers
-RESOLVE_STAGGER_SECONDS = 0.2
+FILE_SCAN_PARALLEL = 8                  # ffprobe workers reading the library's tags; 8 read
+                                        # 912 files in 7.7 s (2026-12-04), one alone takes ~50 s
 
 # --- display ---
 
@@ -90,17 +94,25 @@ def spotify_tag_regex(tag: str) -> re.Pattern:
 
 # All weights apply in a 0..100-ish space; higher is better.
 MATCH_DURATION_DECAY_PER_SEC = 0.05        # exp decay factor: score *= exp(-decay * delta_s)
-MATCH_ARTIST_MIN_SIMILARITY = 0.4          # below this -> not a match (lowered 0.5→0.4 to catch
-                                            # multi-word band names where YT credits only the
-                                            # primary artist, e.g. "Joe Shirimani Na Bangoni
-                                            # Bandawu" appearing in YT as just "Joe Shirimani")
-MATCH_FORBIDDEN_PENALTY = 15.0
-MATCH_FORBIDDEN_TOKENS = (
-    "live", "cover", "karaoke", "instrumental", "remix",
-    "acoustic", "concert", "tribute",
-    # Note: NOT including bare "mix" — DJ music routinely has legitimate
-    # "Extended Mix" / "Original Mix" / "Club Mix" canonical versions.
-    # "remix" stays — that's the meaningful signal.
+MATCH_ARTIST_MIN_SIMILARITY = 0.4          # share of a credited artist's words the video must
+                                            # have. Low, to catch long band names YT shortens:
+                                            # "Joe Shirimani Na Bangoni Bandawu" appears as just
+                                            # "Joe Shirimani".
+MATCH_ARTIST_MIN_WORDS = 2                  # …and how many (a one-word name needs its one word).
+                                            # Without this, one of two words was enough: "Daft
+                                            # Hands" and "Daft Funk Live" passed for Daft Punk.
+MATCH_VERSION_WORD_PENALTY = 15.0           # per VERSION_WORDS word only the video title has
+MATCH_MAX_LENGTH_GAP_S = 10.0               # further off than this is another version, however well
+                                            # the words match. Replayed 2026-12-29 over all 509
+                                            # Spotify songs: of 498 picks, 8 were further off, all
+                                            # wrong versions; most of the rest are within 3 s.
+MATCH_WRONG_SOUND_WORDS = (
+    # Same length as the song but never the song, so refused outright, not just ranked lower.
+    # Any word starting like this counts ("Karaokeversion", "Instrumentals", "минусовка").
+    # Russian too: #ТАМАДА was matched to its "Караоке версия".
+    "karaoke", "instrumental", "acapella", "acappella", "nightcore", "slowed", "sped", "8d",
+    "cover", "tribute", "reaction", "tutorial",
+    "караоке", "инструментал", "минус", "кавер",
 )
 MATCH_EXPLICIT_MISMATCH_PENALTY = 5.0
 MATCH_THRESHOLD = 70.0                      # below this -> unmatched.
@@ -113,14 +125,46 @@ MATCH_THRESHOLD = 70.0                      # below this -> unmatched.
                                             # 70 keeps the 0.4 artist_sim relaxation while
                                             # requiring corroborating signal strength.
 
-YT_SEARCH_CANDIDATES = 5
+YT_SEARCH_CANDIDATES = 10                   # one page of YouTube results, so no slower than 5
+
+# --- Waiting when YouTube doesn't answer (backoff.py) ---
+# Each pause is followed by one test; a failed test starts the next pause, an answer
+# starts the list over. Past the last pause, or MAX_WAIT in all, the run stops asking.
+
+# Searches and playlist reading. Refusals began after ~900 searches in ~12 min and were over
+# within 90 s (measured 2026-12-29); one yt-dlp user reports ~15 min (yt-dlp issue 18226).
+# 509 songs matched from nothing took ~560 searches and weren't refused.
+SEARCH_PAUSES_S = (60, 120, 240, 480)
+SEARCH_MAX_WAIT_S = 30 * 60
+
+# Downloads. YouTube limits a client without a sign-in "for up to an hour" (yt-dlp's wording),
+# at ~300 videos or ~1000 page requests an hour (yt-dlp wiki, Extractors). The pauses add up to
+# 95 min, so a limit that lasts the full hour is outwaited with room to spare.
+DOWNLOAD_PAUSES_S = (5 * 60, 10 * 60, 20 * 60, 30 * 60, 30 * 60)
+DOWNLOAD_MAX_WAIT_S = 4 * 60 * 60
+DOWNLOAD_PACE_AFTER_REFUSAL_S = 22          # between two songs, all folders together, once refused.
+                                            # One song costs ~6 requests (measured 2026-12-29), so
+                                            # this is ~980 an hour. Not from the start: everyday
+                                            # runs of a few songs never get near the limit.
+
+# No internet: short waits first, since most drops are over in seconds; ~68 min in all.
+RECONNECT_PAUSES_S = (10, 30, 60, 2 * 60, 5 * 60, 10 * 60, 20 * 60, 30 * 60)
+
+TRIES_WHEN_UNCLEAR = 2                      # per song or search; the second after all the others
+TRIES_WITHOUT_CONNECTION = 5                # each after a pause, so an outage uses them up slowly
+UNCLEAR_FAILURES_THAT_STOP = 10             # different songs in a row. Lower and a few songs that
+                                            # always fail with a 403 (2026-08-17) stop the good ones.
 
 # --- Same-recording check (matcher.is_same_recording) ---
 # Decides whether a video in a YouTube playlist is a copy of a song already in
 # the same-named Spotify playlist, in which case it is skipped. Separate from
-# MATCH_THRESHOLD on purpose: there artist + title words alone reach 70, so an
-# extended mix or bootleg of the song passes. Tuning these changes which
-# YouTube-playlist songs get skipped, not which video search picks.
+# MATCH_THRESHOLD on purpose: search ranks results that are already about the
+# song and may settle for a remix or bootleg of the right length; this may not.
+# Tuning these changes which YouTube-playlist songs get skipped — and, through
+# the clean-up below, which already-downloaded copies get moved out of the
+# library on the next run. Search uses them too, to tell the exact recording
+# from other versions, and SAME_RECORDING_TITLE_ONLY_MAX_GAP_S for
+# recording-code hits.
 
 SAME_RECORDING_MAX_LENGTH_GAP_S = 10.0      # Measured 2026-12-01 over the 490 accepted matches
                                             # in logs/match_cache.json: 97% within 5 s of the
@@ -133,13 +177,30 @@ SAME_RECORDING_TITLE_ONLY_MAX_GAP_S = 2.0   # Same check without the artist. You
                                             # seconds); across all 239,610 pairs of different
                                             # songs in the match cache, title + length within
                                             # 3 s matched none at their real lengths.
-SAME_RECORDING_VERSION_WORDS = MATCH_FORBIDDEN_TOKENS + (
-    # One of these (as a whole word) on only one side — YouTube title or Spotify
-    # title — means a different version, even at the same length. A video-side
-    # word the Spotify artist name explains ("Dub Pistols") doesn't count.
+VERSION_WORDS = frozenset((
+    # One of these (as a whole word), or of MATCH_WRONG_SOUND_WORDS, on only one
+    # side — YouTube title or Spotify title — means a different version, even at
+    # the same length. A video-side word the Spotify artist name explains ("Dub
+    # Pistols") doesn't count. The same-recording check refuses such a video;
+    # search takes it only when no search finds the exact recording.
+    # No bare "mix": DJ music has "Original Mix" / "Club Mix" as the normal version.
+    "live", "remix", "acoustic", "concert",
     "edit", "bootleg", "rework", "vip", "flip", "dub", "refix", "rmx",
-    "mashup", "extended", "sped", "slowed", "nightcore",
-)
+    "mashup", "extended", "ремикс",
+))
+
+# --- Doubles clean-up (cleanup.py) ---
+# A YouTube-playlist copy already on disk is moved out only when its file is
+# this close in length to the Spotify song's own file. The copy check above
+# compares a video's listed length with Spotify's; this compares the two files.
+# Measured 2026-12-04 over the 44 such pairs in Synced Music: 37 within 1.08 s
+# (median 0.06 s); the other 7 differ by 2.02–130 s — other edits the copy
+# check let through. Tuning the copy check never loosens this.
+DOUBLES_MAX_LENGTH_GAP_S = 2.0
+# Moved-out files go to "<this>/_Removed from <OUTPUT_ROOT's name> <date>/<folder>/",
+# never deleted. Not next to OUTPUT_ROOT: Traktor's music folder is ~/Music/Download,
+# and it would import them back.
+REMOVED_FILES_ROOT = Path(os.environ.get("REMOVED_FILES_ROOT") or Path.home() / "Music")
 
 # --- archive prefix (generalized, parameterized) ---
 

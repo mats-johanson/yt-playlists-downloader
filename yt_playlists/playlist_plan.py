@@ -8,7 +8,10 @@ When a YouTube playlist lands in a folder that already holds Spotify songs,
 each of its videos that `matcher.is_same_recording` says is one of those songs
 is left out and recorded in `skipped_copies`: the Spotify song's own video is
 downloaded instead. A Spotify song whose video is known dead doesn't count, so
-its YouTube copy still downloads.
+its YouTube copy still downloads. A video that IS a Spotify song's own pick is
+not a copy; it merges into that song below. The clean-up after downloading
+moves skipped copies that older versions downloaded out of the folder, so
+`skipped_copies` decides what leaves the library too.
 
 Dedup video IDs across merged playlists. When the same video appears in
 both a Spotify (resolved) and a YouTube source path, Spotify metadata wins
@@ -63,15 +66,21 @@ def plan(
     # After Spotify on purpose: a YouTube playlist's videos are checked against
     # the Spotify songs already absorbed into the same folder.
     for dpl in youtube_discovered:
+        folder = folders.get(dpl.folder_name)
         videos = [t.youtube for t in dpl.tracks if t.youtube]
-        spotify_songs = _downloadable_spotify_songs(folders.get(dpl.folder_name), is_known_dead)
-        kept, copies = _split_off_spotify_copies(videos, spotify_songs)
+        # A Spotify song's own video isn't a copy of it: `_dedup_merge` folds it in.
+        spotify_picks = set(folder.spotify_id_by_video()) if folder else set()
+        others = [v for v in videos if v.video_id not in spotify_picks]
+        own = [v for v in videos if v.video_id in spotify_picks]
+        kept, copies = _split_off_spotify_copies(
+            others, _downloadable_spotify_songs(folder, is_known_dead)
+        )
         _absorb(
             folders,
             folder_name=dpl.folder_name,
             archive_id=dpl.archive_id,
             source_label=dpl.source_label,
-            resolved=[_youtube_direct(v) for v in kept],
+            resolved=[_youtube_direct(v) for v in own + kept],
             unmatched=[],
             skipped_copies=copies,
         )

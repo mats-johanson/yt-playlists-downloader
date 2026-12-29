@@ -108,6 +108,15 @@ def test_youtube_copy_of_spotify_song_is_skipped():
     assert folder.skipped_copies[0].spotify == _GLUE
 
 
+def test_youtube_video_that_is_the_spotify_pick_is_merged_not_counted_as_a_copy():
+    # A copy is another upload of the song; the very video the Spotify song uses is the song.
+    sresolved = [ResolvedTrack(youtube_video_id="glue_other_upload", spotify=_GLUE)]
+    ydpl = _yt_dpl("Deep", [_GLUE_OTHER_UPLOAD])
+    folder = _plan([(_spotify_dpl("Deep"), sresolved, [])], [ydpl])[0]
+    assert [(r.youtube_video_id, r.spotify) for r in folder.resolved] == [("glue_other_upload", _GLUE)]
+    assert folder.skipped_copies == []
+
+
 def test_youtube_song_not_in_spotify_playlist_is_kept():
     sresolved = [ResolvedTrack(youtube_video_id="glue_spotify_pick", spotify=_GLUE)]
     bootleg = _video("bootleg", "Bicep - Glue (Someone Bootleg)", 270)
