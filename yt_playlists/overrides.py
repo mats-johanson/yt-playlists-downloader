@@ -1,4 +1,4 @@
-"""Manual Spotify → YouTube overrides.
+"""Manual Spotify → upload overrides.
 
 When the matcher consistently picks the wrong video, the user adds a line to
 `config/spotify_overrides.toml`:

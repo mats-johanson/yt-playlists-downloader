@@ -9,16 +9,12 @@ why its download failed.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 
+from . import uploads
 from .run_log import event
 
 _log = logging.getLogger(__name__)
-
-# yt-dlp's message prefix for a video: "[youtube] dQw4w9WgXcQ: ...". A log
-# string, not an API; unavailable.py parses the same shape.
-_VIDEO_ID_RE = re.compile(r"\[youtube\]\s+([A-Za-z0-9_-]{6,}):")
 
 
 class YDLLogger:
@@ -60,9 +56,8 @@ class YDLLogger:
 
     def _write(self, level: int, msg: str) -> None:
         about: dict[str, str] = {}
-        match = _VIDEO_ID_RE.search(msg)
-        if match:
-            about["video"] = match.group(1)
-            if spotify := self._spotify_by_video.get(match.group(1)):
+        if video_id := uploads.video_id_in_message(msg):
+            about["video"] = video_id
+            if spotify := self._spotify_by_video.get(video_id):
                 about["spotify"] = spotify
         event(_log, "ytdlp", level=level, context=self._context, **about, msg=msg)

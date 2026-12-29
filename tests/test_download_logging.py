@@ -3,10 +3,11 @@
 from pathlib import Path
 
 import pytest
+from yt_dlp import YoutubeDL
 
 from yt_playlists import run_log
 from yt_playlists.downloader import Downloader, download_backoff
-from yt_playlists.folder_download import SongWatch, move_to_library
+from yt_playlists.folder_download import SongWatch, move_to_library, ydl_opts
 from yt_playlists.tracks import PlannedFolder, ResolvedTrack, SpotifyTrackMeta
 from yt_playlists.unavailable import UnavailableTracker
 from yt_playlists.ydl_logger import YDLLogger
@@ -52,6 +53,24 @@ def test_only_a_file_that_went_through_every_step_counts_as_saved():
     assert watch.saved_file == Path("/t/a.mp3")
     watch.start(turn=None)
     assert watch.saved_file is None
+
+
+def test_song_with_a_lost_piece_is_not_saved_and_a_preview_is_never_taken(tmp_path):
+    # yt-dlp skips a piece it can't get unless told otherwise, and calls the song finished.
+    folder = PlannedFolder(folder_name="Deep", archive_id="x", resolved=[])
+    opts = ydl_opts(archive=tmp_path / "a.txt", temp_dir=tmp_path, folder=folder, debug=False,
+                    watch=SongWatch(handle=None, is_stopped=lambda: False))
+    assert opts["skip_unavailable_fragments"] is False
+    whole, preview = {"format_id": "hls_aac_160k"}, {"format_id": "http_mp3_0_0_preview"}
+    assert _chosen(opts["format"], [preview, whole]) == [whole["format_id"]]
+    assert _chosen(opts["format"], [preview]) == []
+
+
+def _chosen(selector, formats):
+    sound = [{**f, "acodec": "mp3", "vcodec": "none", "ext": "mp3", "url": "https://x"} for f in formats]
+    with YoutubeDL({"quiet": True}) as ydl:
+        choose = ydl.build_format_selector(selector)
+        return [f["format_id"] for f in choose({"formats": sound, "has_merged_format": False, "incomplete_formats": False})]
 
 
 def test_move_reports_final_name_after_collision(tmp_path):

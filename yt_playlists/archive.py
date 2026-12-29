@@ -1,9 +1,7 @@
 r"""Per-folder yt-dlp download archive.
 
-Generalized from the v1 implementation:
-- Extractor prefix is a parameter (currently "youtube"; pluggable for the future).
-- Archive filename includes a stable playlist ID, so source-side renames don't
-  orphan the archive.
+yt-dlp writes one line per song; `uploads.archive_line` spells it. The filename
+includes a stable playlist ID, so source-side renames don't orphan the archive.
 
 Also exposes a Windows-safe `sanitize_name` (extended from v1's `/\` set).
 """
@@ -13,7 +11,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import config
+from . import uploads
 
 _UNSAFE_FILENAME_CHARS = re.compile(r'[/\\:?*<>|"]')
 
@@ -52,24 +50,16 @@ def read_archive(path: Path) -> set[str]:
     }
 
 
-def filter_new(
-    video_ids: list[str], archived: set[str], extractor: str = config.YTDLP_ARCHIVE_PREFIX
-) -> list[str]:
-    """Return only the video IDs not present in the archive.
-
-    `extractor` matches the prefix yt-dlp writes (`youtube`, `youtubemusic`, …).
-    """
-    prefix = f"{extractor} "
-    return [vid for vid in video_ids if f"{prefix}{vid}" not in archived]
+def filter_new(video_ids: list[str], archived: set[str]) -> list[str]:
+    """Return only the video IDs not present in the archive."""
+    return [vid for vid in video_ids if uploads.archive_line(vid) not in archived]
 
 
-def forget(
-    path: Path, video_ids: list[str], extractor: str = config.YTDLP_ARCHIVE_PREFIX
-) -> None:
+def forget(path: Path, video_ids: list[str]) -> None:
     """Drop these videos from the archive, so a later run may download them again."""
     if not path.exists():
         return
-    dropped = {f"{extractor} {vid}" for vid in video_ids}
+    dropped = {uploads.archive_line(vid) for vid in video_ids}
     lines = path.read_text(encoding="utf-8").splitlines()
     kept = [line for line in lines if line.strip() not in dropped]
     if len(kept) != len(lines):

@@ -1,7 +1,6 @@
 """What is already on disk in a library folder, read from the MP3s themselves.
 
-The downloader tags every MP3 with the YouTube page it came from (the `purl`
-tag yt-dlp writes), so a file's video id survives renames and moves. Files
+The downloader tags every MP3 with the page it came from (the `purl` tag), so a file's video id survives renames and moves. Files
 without one were put there by hand; the clean-up never touches them.
 """
 
@@ -13,7 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config
+from . import config, uploads
 
 
 @dataclass(frozen=True)
@@ -23,13 +22,6 @@ class LocalFile:
     artist: str
     title: str
     duration_s: float | None
-
-
-def video_id_from_purl(url: str) -> str | None:
-    """The id in "https://www.youtube.com/watch?v=<id>", the form yt-dlp writes."""
-    if "v=" not in url:
-        return None
-    return url.split("v=", 1)[1].split("&", 1)[0] or None
 
 
 def scan_folder(folder: Path) -> list[LocalFile]:
@@ -52,7 +44,7 @@ def read_file(path: Path) -> LocalFile:
     duration = fmt.get("duration")
     return LocalFile(
         path=path,
-        video_id=video_id_from_purl(tags.get("purl", "")),
+        video_id=uploads.video_id_in_link(tags.get("purl", "")),
         artist=tags.get("artist", ""),
         title=tags.get("title", ""),
         duration_s=float(duration) if duration not in (None, "N/A") else None,

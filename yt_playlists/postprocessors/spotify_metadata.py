@@ -14,6 +14,9 @@ Single PP, run at pre_process, replaces the chain:
   Pre-built overrides for this video?  Apply them (artist/title/album/date).
   No overrides?                        Fall back to legacy `Artist - Title` regex.
 
+It also sets the link tag (`purl`), which is how the tool later recognises the file:
+a SoundCloud page's own address doesn't contain the track's number.
+
 Provider knowledge stays in `PlannedFolder.info_overrides()` — this module
 just consumes a `{video_id: dict[str, value]}` map and copies values into
 the info_dict before yt-dlp renders the filename and before FFmpegMetadata
@@ -25,6 +28,8 @@ from __future__ import annotations
 import re
 
 from yt_dlp.postprocessor.common import PostProcessor
+
+from .. import uploads
 
 _ARTIST_TITLE_RE = re.compile(r"^(?P<artist>.+?) - (?P<title>.+)$")
 
@@ -38,13 +43,14 @@ class MetadataPP(PostProcessor):
         overrides: dict[str, dict] | None = None,
     ):
         super().__init__(downloader)
-        # overrides: {youtube_video_id: {ydl_field: value}}
+        # overrides: {video_id: {ydl_field: value}}
         # Values are already in yt-dlp's info_dict shape; we just copy them in.
         self._overrides = overrides or {}
 
     def run(self, info):
-        video_id = info.get("id")
-        entry = self._overrides.get(video_id) if video_id else None
+        video_id = uploads.video_id_of(info)
+        info["meta_purl"] = uploads.page_url(video_id)      # "meta_…": what yt-dlp writes as that tag
+        entry = self._overrides.get(video_id)
 
         if entry is not None:
             info.update(entry)

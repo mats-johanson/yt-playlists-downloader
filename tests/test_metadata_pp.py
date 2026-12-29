@@ -16,6 +16,7 @@ These tests pin both behaviors so neither regression can return.
 
 from yt_playlists.postprocessors.spotify_metadata import MetadataPP
 from yt_playlists.tracks import PlannedFolder, ResolvedTrack, SpotifyTrackMeta
+from yt_playlists.uploads import video_id_in_link
 
 
 def _meta(**kw) -> SpotifyTrackMeta:
@@ -62,6 +63,15 @@ def test_dash_in_title_preserved_when_overridden():
     assert out["artist"] == "Fusion Groove Orchestra, Steve Lucas, Liem"
 
 
+def test_soundcloud_song_gets_its_tags_and_a_link_that_leads_back_to_it():
+    pp = MetadataPP(overrides={"soundcloud:850508830": {"artist": "Lakür", "title": "Passengers"}})
+    info = {"id": "850508830", "extractor_key": "Soundcloud", "title": "B2. Lakur - Passengers [JOULE010]",
+            "webpage_url": "https://soundcloud.com/san-arte/b2-lakur-passengers-joule010"}
+    _, out = pp.run(info)
+    assert (out["artist"], out["title"]) == ("Lakür", "Passengers")
+    assert video_id_in_link(out["meta_purl"]) == "soundcloud:850508830"
+
+
 def test_no_override_falls_back_to_artist_title_regex():
     pp = MetadataPP(overrides={})
     info = {"id": "vid", "title": "Some Band - Some Song"}
@@ -96,11 +106,11 @@ def test_planned_folder_info_overrides_flattens_spotify_meta():
         archive_id="cool-id",
         resolved=[
             ResolvedTrack(
-                youtube_video_id="v1",
+                video_id="v1",
                 spotify=_meta(title="Glue", artist="Bicep", album="Bicep"),
             ),
             ResolvedTrack(
-                youtube_video_id="v2",
+                video_id="v2",
                 spotify=_meta(release_date="2018"),
             ),
         ],
@@ -120,8 +130,8 @@ def test_planned_folder_info_overrides_skips_youtube_only_tracks():
         folder_name="MyYT",
         archive_id="yt-id",
         resolved=[
-            ResolvedTrack(youtube_video_id="v1", spotify=None),  # YT-only
-            ResolvedTrack(youtube_video_id="v2", spotify=_meta()),  # Spotify
+            ResolvedTrack(video_id="v1", spotify=None),  # YT-only
+            ResolvedTrack(video_id="v2", spotify=_meta()),  # Spotify
         ],
     )
     overrides = folder.info_overrides()
@@ -133,7 +143,7 @@ def test_planned_folder_info_overrides_ignores_bad_release_year():
     folder = PlannedFolder(
         folder_name="Cool",
         archive_id="cool-id",
-        resolved=[ResolvedTrack(youtube_video_id="v", spotify=_meta(release_date="bogus"))],
+        resolved=[ResolvedTrack(video_id="v", spotify=_meta(release_date="bogus"))],
     )
     overrides = folder.info_overrides()
     assert "release_year" not in overrides["v"]
@@ -147,7 +157,7 @@ def test_pipeline_planned_folder_through_metadata_pp():
         folder_name="Suvepäev",
         archive_id="sp",
         resolved=[ResolvedTrack(
-            youtube_video_id="liemvid",
+            video_id="liemvid",
             spotify=_meta(
                 title="If Only I Could - Liem Remix",
                 artist="Fusion Groove Orchestra, Steve Lucas, Liem",

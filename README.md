@@ -1,13 +1,14 @@
 # Spotify Crate Downloader
 
 Download your Spotify playlists as fully-tagged MP3s, organized into mood-named folders.
-You curate playlists in Spotify; this tool matches each track to a YouTube video, downloads
-it as MP3 V0, and writes proper ID3 tags + cover art from Spotify's metadata.
+You curate playlists in Spotify; this tool finds each track on YouTube (or on SoundCloud, when
+YouTube doesn't have it), downloads it as MP3 V0, and writes proper ID3 tags from Spotify's
+metadata plus cover art.
 
 Files land in `../Synced Music/<Playlist Name>/Artist - Title.mp3`.
 
-> Audio comes from YouTube. Spotify is used only for your track lists and metadata — nothing
-> is ever downloaded from Spotify.
+> Audio comes from YouTube and SoundCloud. Spotify is used only for your track lists and
+> metadata — nothing is ever downloaded from Spotify.
 
 ## 1. Get the code
 
@@ -79,9 +80,19 @@ To see what a run would move and fix before it does, run
 ## Fixing a wrong match
 
 The tool first asks YouTube for the exact recording Spotify has, by its recording code, and only
-then searches by artist and title. It would rather leave a song out than download a karaoke
-version or one of another length. After a run, `logs/unmatched.txt` lists the songs it left out,
-with what was wrong with the closest upload. They are looked up again on every run. The best fix
+then searches by artist and title. An exact upload in one of your own YouTube playlists comes next,
+before a remix or bootleg of the same length. If there is no upload of the right length at all, it
+looks for the exact recording on SoundCloud; copy-protected tracks there are passed over. If that
+fails too, it takes a longer version from YouTube, when the title says it is the same artist, song
+and mix: Spotify sometimes has a shortened version where YouTube has only the full one. It would
+rather leave a song out than download a karaoke version or a mashup.
+
+The summary names the songs that came in a longer version. When you find the right one, add it to
+a YouTube playlist with the same name: the next run downloads it. The longer file stays until you
+delete it.
+
+After a run, `logs/unmatched.txt` lists the songs it left out, with what was wrong with the
+closest upload. They are looked up again on every run. The best fix
 for one that YouTube does have is adding the video to a YouTube playlist with the same name (see
 [Options](#options)); that also works on a new computer. To pin a video on this computer only, drop
 a line into `config/spotify_overrides.toml`:
@@ -91,10 +102,10 @@ a line into `config/spotify_overrides.toml`:
 "3n3Ppam7vgaVa1iaRUc9Lp" = "dQw4w9WgXcQ"
 ```
 
-The end-of-run summary also counts the YouTube-playlist songs that were skipped as already in the
-Spotify playlist; the log lists each one as a `copy-skipped` line, with the Spotify track id and
-the skipped YouTube video id. If the file you got for that song is the wrong video, the same
-override line fixes it.
+The end-of-run summary also counts the songs that were skipped because the Spotify playlist already
+has them, mostly uploads in your YouTube playlists; the log lists each one as a `copy-skipped` line,
+with the Spotify track id and the skipped video id. If the file you got for that song is the wrong
+video, the same override line fixes it.
 
 ## The log
 
@@ -111,13 +122,15 @@ grep -E ' (WARNING|ERROR) ' logs/yt-playlists.log      # what went wrong
 ```
 
 Line types: `scanned` / `not-tagged` (playlists read), `resolved` (a Spotify song matched to a
-video, or not; `status=not-searched` means YouTube didn't answer), `search-paused` / `download-paused` (waiting;
-`why=refused`, `no-connection` or `unclear`), `search-given-up` / `download-given-up` (waiting didn't
-help; the next run goes on), `sign-in-expired`, `planned` and `copy-skipped` (what each folder will get), `download-queued`,
-`downloaded`, `download-skipped`, `unavailable`, `playlist-finished`, `double-moved` (a song
+video, or not; `status=not-searched` means YouTube or SoundCloud didn't answer),
+`soundcloud-passed-over` (the right track, but protected, only a preview, blocked here or deleted),
+`search-paused` / `soundcloud-paused` / `download-paused` (waiting; `why=refused`, `no-connection` or
+`unclear`), `search-given-up` / `soundcloud-given-up` / `download-given-up` (waiting didn't help; the
+next run goes on), `sign-in-expired`, `planned` and `copy-skipped` (what each folder will get),
+`download-queued`, `downloaded`, `download-skipped`, `unavailable`, `playlist-finished`, `double-moved` (a song
 file moved out as a double: `why=downloaded-twice` or `why=two-uploads`, with the file kept),
 `artist-fixed`, `double-move-failed` / `artist-fix-failed`, `cleanup-skipped` (Traktor was open),
-`ytdlp` (YouTube's own messages), `run-started` / `run-finished`. When the file reaches 10 MB the next run starts a fresh
+`ytdlp` (YouTube's and SoundCloud's own messages), `run-started` / `run-finished`. When the file reaches 10 MB the next run starts a fresh
 one; the last three old ones are kept as `yt-playlists.log.1` … `.3`.
 
 ## Options
@@ -153,7 +166,8 @@ one; the last three old ones are kept as `yt-playlists.log.1` … `.3`.
 | **"No Spotify playlists matched [DJ]"** | Make sure `[DJ]` is in the playlist *description* (not the title). Spotify caches edits ~30s. |
 | **"Port 8765 in use"** | Set `SPOTIFY_REDIRECT_PORT=8766` in `.env` **and** update the Redirect URI in your Spotify app to match. |
 | **Login refused** | `./download_playlists.sh --logout`, then run again. An expired login (Spotify ends it after 180 days) opens the sign-in page by itself. |
-| **"YouTube asked us to slow down"** | Nothing to do: it waits and carries on by itself. YouTube allows only so many songs an hour, so filling a new computer takes several hours, with a wait of up to an hour or so in between. Keep the lid open: a closed Mac goes to sleep. You can also stop it and run it again later; finished songs are kept. |
+| **"… asked us to slow down"** | Nothing to do: it waits and carries on by itself. YouTube allows only so many songs an hour, so filling a new computer takes several hours, with a wait of up to an hour or so in between. Keep the lid open: a closed Mac goes to sleep. You can also stop it and run it again later; finished songs are kept. |
+| **"… Spotify song(s) not looked up"** | YouTube or SoundCloud didn't answer. The next run looks for them again. If only SoundCloud keeps failing, the rest of your songs aren't affected. |
 | **"No answer over the internet"** | It waits for the connection to come back and carries on. |
 | **"… song(s) are still to download"** | The run waited as long as it could. The message says why; finished songs are kept, and the next run gets the rest. |
 | **"… song(s) failed"** | A few songs had trouble of their own. The next run tries them again. |

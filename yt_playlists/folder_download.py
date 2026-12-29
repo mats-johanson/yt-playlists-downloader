@@ -1,6 +1,6 @@
 """Downloads the songs of one folder, one at a time.
 
-One at a time, because before each song `Backoff.turn()` waits while YouTube
+One at a time, because before each song `Backoff.turn()` waits while the site
 doesn't answer. (A yt-dlp `match_filter` can't do that: it runs after the
 requests for the video have been made.) Each finished song moves into the
 library before the next is asked for: yt-dlp's archive already lists it, so a
@@ -20,7 +20,7 @@ from pathlib import Path
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadCancelled
 
-from . import archive, config
+from . import archive, config, uploads
 from .backoff import Backoff, GaveUp, Stopped, Tries, Turn
 from .dashboard import PlaylistTaskHandle
 from .failures import Failure, failure_in
@@ -75,7 +75,7 @@ class SongWatch:
 
 def ydl_opts(*, archive: Path, temp_dir: Path, watch: SongWatch, folder: PlannedFolder, debug: bool) -> dict:
     return {
-        "format": "bestaudio/best",
+        "format": config.AUDIO_FORMAT,
         "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
         # EJS = External JS challenge solver. yt-dlp's internal JS interpreter
         # can't handle YouTube's newest signature variants; without this opt,
@@ -91,6 +91,9 @@ def ydl_opts(*, archive: Path, temp_dir: Path, watch: SongWatch, folder: Planned
         "retries": 0,
         "fragment_retries": 0,
         "extractor_retries": 0,
+        # SoundCloud sends a song in many pieces. By default yt-dlp leaves out one it
+        # can't get, and calls the song finished.
+        "skip_unavailable_fragments": False,
         # Small random gaps so ten folders don't ask in lockstep. They don't
         # keep a big run under YouTube's limit; `Backoff` deals with that.
         "sleep_interval_requests": 0.2,
@@ -198,7 +201,7 @@ class FolderDownload:
     def _download_next(self, ydl: YoutubeDL, turn: Turn) -> None:
         video = self._queue[0]      # leaves the queue only when settled, so a crash can't lose it
         self._watch.start(turn)
-        ydl.download([f"https://www.youtube.com/watch?v={video}"])
+        ydl.download([uploads.page_url(video)])
         if self._watch.saved_file:
             turn.answered()
             self._keep(video, self._watch.saved_file)
@@ -211,7 +214,7 @@ class FolderDownload:
             self._queue.append(video)       # after the others
         elif failure is Failure.VIDEO:
             for error in self._watch.errors:
-                self._unavailable.record_error(self._folder.folder_name, error)
+                self._unavailable.record_error(self._folder.folder_name, video, error)
         else:
             self._songs_failed += 1
 

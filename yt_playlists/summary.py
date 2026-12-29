@@ -44,7 +44,7 @@ def render_discovered(console: Console, folders: list[PlannedFolder]) -> None:
             line += f" [yellow]+{not_searched_n} not looked up[/]"
         if f.skipped_copies:
             line += (
-                f" [dim]({len(f.skipped_copies)} YouTube song(s) skipped — "
+                f" [dim]({len(f.skipped_copies)} song(s) skipped — "
                 f"already in the Spotify playlist)[/]"
             )
         if f.merge_note:
@@ -73,8 +73,8 @@ def _grep(run_log: Path, run_id: str, event: str = "") -> str:
 def _render_skipped_copies(
     console: Console, folders: list[PlannedFolder], run_log: Path, run_id: str
 ) -> None:
-    """YouTube-playlist songs left out because the same-named Spotify playlist
-    already has them — listed so a wrong skip can be spotted and overridden."""
+    """Songs left out because the same-named Spotify playlist already has them —
+    listed so a wrong skip can be spotted and overridden."""
     skipped = sorted(
         ((f.folder_name, len(f.skipped_copies)) for f in folders if f.skipped_copies),
         key=lambda item: item[0].lower(),
@@ -83,12 +83,25 @@ def _render_skipped_copies(
         return
     total = sum(n for _, n in skipped)
     console.print(
-        f"\n[dim]{total} song(s) in your YouTube playlists skipped — "
-        f"already in the Spotify playlist of the same name:[/]"
+        f"\n[dim]{total} song(s) skipped — the Spotify playlist of the same name already has them:[/]"
     )
     for name, n in skipped:
         console.print(f"  [dim]{escape(name)}: {n}[/]")
     console.print(f"  [dim]→ which songs: {escape(_grep(run_log, run_id, 'copy-skipped'))}[/]")
+
+
+def render_longer_versions(console: Console, folders: list[PlannedFolder]) -> None:
+    longer = {r.spotify.spotify_id: r for f in folders for r in f.resolved if r.is_longer_version}
+    if not longer:
+        return
+    console.print(f"\n[dim]{len(longer)} song(s) are longer than on Spotify — nobody has them in the same length:[/]")
+    for song in sorted(longer.values(), key=lambda r: (r.spotify.artist.lower(), r.spotify.title.lower())):
+        lengths = f"{_minutes(song.length_s)} instead of {_minutes(song.spotify.duration_s)}"
+        console.print(f"  [dim]{escape(song.spotify.artist)} — {escape(song.spotify.title)} ({lengths})[/]")
+
+
+def _minutes(seconds: float) -> str:
+    return f"{int(seconds) // 60}:{int(seconds) % 60:02}"
 
 
 def _render_cleanup(console: Console, cleanup: CleanupReport, run_log: Path, run_id: str) -> None:
@@ -130,7 +143,7 @@ def _render_cleanup(console: Console, cleanup: CleanupReport, run_log: Path, run
 
 _WHY_SONGS_ARE_LEFT = {
     Failure.REFUSED: (
-        "YouTube stopped answering. Run again later: its limit can last an hour, sometimes a day."
+        "YouTube or SoundCloud stopped answering. Run again later: the limit can last an hour, sometimes a day."
     ),
     Failure.NO_CONNECTION: "The internet connection didn't come back. Run again when it works.",
     Failure.UNCLEAR: (
@@ -213,15 +226,16 @@ def render_final_summary(
     if not_searched:
         console.print(
             f"\n[yellow]{not_searched} Spotify song(s) not looked up[/] — "
-            f"YouTube stopped answering. Run again later to get them."
+            f"YouTube or SoundCloud stopped answering. Run again later to get them."
         )
     if total_unmatched:
         console.print(
-            f"\n[yellow]{total_unmatched} Spotify song(s) left out[/] — no YouTube upload is the "
-            f"right version. What came closest: {unmatched_log}\n"
+            f"\n[yellow]{total_unmatched} Spotify song(s) left out[/] — neither YouTube nor SoundCloud "
+            f"has the right version. What came closest: {unmatched_log}\n"
             f"  [dim]If you know a good upload, add it to a YouTube playlist with the same name.[/]"
         )
 
+    render_longer_versions(console, folders)
     _render_skipped_copies(console, folders, run_log, run_id)
     _render_cleanup(console, cleanup, run_log, run_id)
 

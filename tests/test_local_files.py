@@ -4,17 +4,7 @@ import subprocess
 
 import pytest
 
-from yt_playlists.local_files import scan_folder, video_id_from_purl
-
-
-@pytest.mark.parametrize(("url", "video_id"), [
-    ("https://www.youtube.com/watch?v=BBv1t8MYFyM", "BBv1t8MYFyM"),
-    ("https://www.youtube.com/watch?v=BBv1t8MYFyM&list=PL1", "BBv1t8MYFyM"),
-    ("https://example.com/song", None),
-    ("", None),
-])
-def test_video_id_from_purl(url, video_id):
-    assert video_id_from_purl(url) == video_id
+from yt_playlists.local_files import scan_folder
 
 
 def _mp3(path, **tags):

@@ -11,10 +11,15 @@ from yt_playlists import config
 
 class _NothingFound:
     unread_playlists = ["https://youtube.com/playlist?list=PL1"]
+    own_playlists: list = []
 
     def __init__(self, **kw): ...
-    def discover(self): return [], []
-    def resolve_spotify(self, discovered): return []
+    def discover(self): return [], self.own_playlists
+
+    def resolve_spotify(self, discovered, youtube):
+        assert youtube is self.own_playlists    # the lookup prefers the user's own uploads
+        return []
+
     def plan(self, resolved, youtube): return []
 
 

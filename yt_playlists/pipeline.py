@@ -1,7 +1,7 @@
 """Phase orchestration.
 
 DISCOVER  → fan out source.discover() for each configured source
-RESOLVE   → for each Spotify track: override → cache → matcher
+RESOLVE   → for each Spotify track: override → cache → matcher (YouTube, then SoundCloud)
 PLAN      → group + merge into PlannedFolders
 DOWNLOAD  → existing downloader pipeline
 CLEAN UP  → move out files a folder holds twice, fix broken artist tags (cleanup.py)
@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -26,21 +27,22 @@ from .dashboard import pause_announcer
 from .discovery_dates import DiscoveryDates
 from .downloader import Downloader
 from .match_cache import MatchCache
-from .matcher import SearchFn
+from .matcher import FindFn, SearchFn, find_in_own_playlists
 from .matcher import resolve as matcher_resolve
 from .outcomes import PlaylistOutcome
 from .overrides import Overrides
 from .playlist_plan import plan as plan_folders
 from .run_log import event
+from .soundcloud import SoundCloud
 from .sources import DiscoveredPlaylist, Source
 from .sources.spotify_discover import SpotifySource
 from .sources.youtube import YouTubeSource
 from .tracks import (
+    Candidate,
     PlannedFolder,
     ResolvedTrack,
     SpotifyTrackMeta,
     Unmatched,
-    YtCandidate,
 )
 from .traktor_playlists import playlist_track_keys
 from .traktor_sync import is_traktor_running
@@ -133,20 +135,26 @@ class _TrackResolver:
         unmatched: _UnmatchedList,
         unavailable: UnavailableTracker,
         search: SearchFn,
+        find_on_soundcloud: FindFn,
     ):
         self._cache = cache
         self._overrides = overrides
         self._unmatched = unmatched
         self._unavailable = unavailable
         self._search = search
+        self._find_on_soundcloud = find_on_soundcloud
 
-    def resolve_one(self, meta: SpotifyTrackMeta) -> ResolvedTrack | Unmatched:
+    def resolve_one(
+        self, meta: SpotifyTrackMeta, own_uploads: Sequence[Candidate]
+    ) -> ResolvedTrack | Unmatched:
+        """own_uploads: what is in the user's YouTube playlists."""
+        own_uploads = self._living(own_uploads)
         spotify_id = meta.spotify_id
 
         override_video = self._overrides.get(spotify_id)
         if override_video:
             rt = ResolvedTrack(
-                youtube_video_id=override_video,
+                video_id=override_video,
                 spotify=meta,
                 match_reason="override",
             )
@@ -156,35 +164,46 @@ class _TrackResolver:
 
         cached = self._cache.get(spotify_id)
         if cached is not None:
+            # After a longer version was saved, the user may have added the right one.
+            if cached.is_longer_version and (own := find_in_own_playlists(meta, own_uploads)):
+                return self._newly_matched(own)
             _log_resolution(
-                meta, MatchStatus.CACHE_HIT, cached.youtube_video_id, cached.match_score, "cache"
+                meta, MatchStatus.CACHE_HIT, cached.video_id, cached.match_score, "cache"
             )
             return cached
 
         try:
-            result = matcher_resolve(meta, self._search_living)
-        except NoAnswer as e:
+            result = matcher_resolve(
+                meta, self._search_living, own_uploads=own_uploads, find_on_soundcloud=self._find_on_soundcloud,
+            )
+        except NoAnswer as e:       # from either site: a longer version taken now would stay for good
             _log_resolution(meta, MatchStatus.NOT_SEARCHED, None, None, str(e), level=logging.WARNING)
             return Unmatched(
                 spotify=meta, best_candidate_video_id=None, best_score=0.0, reason=str(e), searched=False,
             )
         if isinstance(result, ResolvedTrack):
-            self._cache.put(result)
-            _log_resolution(
-                meta, MatchStatus.MATCHED, result.youtube_video_id,
-                result.match_score, result.match_reason or "",
-            )
-        else:
-            _log_resolution(
-                meta, MatchStatus.UNMATCHED, result.best_candidate_video_id,
-                result.best_score, result.reason,
-            )
-            self._unmatched.add(result)
+            return self._newly_matched(result)
+        _log_resolution(
+            meta, MatchStatus.UNMATCHED, result.best_candidate_video_id,
+            result.best_score, result.reason,
+        )
+        self._unmatched.add(result)
         return result
 
-    def _search_living(self, query: str, n: int) -> list[YtCandidate]:
-        """Search results without videos a download already found to be gone for good."""
-        return [c for c in self._search(query, n) if not self._unavailable.is_known_dead(c.video_id)]
+    def _newly_matched(self, result: ResolvedTrack) -> ResolvedTrack:
+        self._cache.put(result)
+        _log_resolution(
+            result.spotify, MatchStatus.MATCHED, result.video_id,
+            result.match_score, result.match_reason or "",
+        )
+        return result
+
+    def _search_living(self, query: str, n: int) -> list[Candidate]:
+        return self._living(self._search(query, n))
+
+    def _living(self, candidates: Sequence[Candidate]) -> list[Candidate]:
+        """Without videos a download already found to be gone for good."""
+        return [c for c in candidates if not self._unavailable.is_known_dead(c.video_id)]
 
 
 class Pipeline:
@@ -208,7 +227,13 @@ class Pipeline:
             "search",
             pauses_s=config.SEARCH_PAUSES_S,
             max_wait_s=config.SEARCH_MAX_WAIT_S,
-            on_pause=pause_announcer(console),
+            on_pause=pause_announcer(console, "YouTube"),
+        )
+        self._soundcloud_backoff = Backoff(
+            "soundcloud",
+            pauses_s=config.SOUNDCLOUD_PAUSES_S,
+            max_wait_s=config.SOUNDCLOUD_MAX_WAIT_S,
+            on_pause=pause_announcer(console, "SoundCloud"),
         )
         self._youtube_source: YouTubeSource | None = (
             YouTubeSource(urls=youtube_urls, backoff=self._backoff) if youtube_urls else None
@@ -223,6 +248,7 @@ class Pipeline:
             unmatched=_UnmatchedList(unmatched_log),
             unavailable=unavailable,
             search=YouTubeSearch(self._backoff),
+            find_on_soundcloud=SoundCloud(self._soundcloud_backoff).find,
         )
 
     @property
@@ -269,20 +295,25 @@ class Pipeline:
     # --- RESOLVE ---
 
     def resolve_spotify(
-        self, discovered: list[DiscoveredPlaylist]
+        self, discovered: list[DiscoveredPlaylist], youtube_discovered: list[DiscoveredPlaylist]
     ) -> list[tuple[DiscoveredPlaylist, list[ResolvedTrack], list[Unmatched]]]:
+        """youtube_discovered: the user's YouTube playlists; `matcher.resolve` says when
+        one of their uploads is taken."""
+        own_uploads = [t.youtube for dpl in youtube_discovered for t in dpl.tracks if t.youtube]
         all_tracks = [t for dpl in discovered for t in dpl.tracks if t.spotify]
         if not all_tracks:
             return [(dpl, [], []) for dpl in discovered]
         songs = {t.spotify.spotify_id: t.spotify for t in all_tracks}   # one lookup for all its playlists
         self._console.print(
-            f"Resolving [bold]{len(songs)}[/] Spotify track(s) → YouTube…"
+            f"Resolving [bold]{len(songs)}[/] Spotify track(s) → YouTube, SoundCloud…"
         )
 
         resolved_by_id: dict[str, ResolvedTrack | Unmatched] = {}
         ex = ThreadPoolExecutor(max_workers=config.RESOLVE_PARALLEL)
         try:
-            future_to_id = {ex.submit(self._resolve_safely, song): spotify_id for spotify_id, song in songs.items()}
+            future_to_id = {
+                ex.submit(self._resolve_safely, song, own_uploads): spotify_id for spotify_id, song in songs.items()
+            }
             # as_completed → first-done order, not submission order; slow ytsearches
             # don't gate fast ones for the consumer.
             for fut in as_completed(future_to_id):
@@ -292,6 +323,7 @@ class Pipeline:
             # Same pattern as Downloader.download_all — don't let __exit__
             # block on wait=True; cancel pending so Ctrl-C is responsive.
             self._backoff.stop()
+            self._soundcloud_backoff.stop()
             ex.shutdown(wait=False, cancel_futures=True)
             raise
         ex.shutdown(wait=True)
@@ -307,18 +339,20 @@ class Pipeline:
         items: list[tuple[str, str, str]] = []
         for dpl, resolved, _ in rebuckets:
             for r in resolved:
-                if r.youtube_video_id and r.spotify and r.spotify.added_at:
-                    items.append((r.youtube_video_id, r.spotify.added_at, dpl.source_label))
+                if r.video_id and r.spotify and r.spotify.added_at:
+                    items.append((r.video_id, r.spotify.added_at, dpl.source_label))
         if items:
             self._discovery_dates.record_many(items)
 
-    def _resolve_safely(self, meta: SpotifyTrackMeta) -> ResolvedTrack | Unmatched:
+    def _resolve_safely(
+        self, meta: SpotifyTrackMeta, own_uploads: Sequence[Candidate]
+    ) -> ResolvedTrack | Unmatched:
         """Wraps `_TrackResolver.resolve_one` so one bad track doesn't abort the
         whole resolve phase. A bug in matcher / cache deserialization / spotipy
         crash currently re-raises, killing all 487 resolves at once.
         """
         try:
-            return self._resolver.resolve_one(meta)
+            return self._resolver.resolve_one(meta, own_uploads)
         except Exception as e:  # noqa: BLE001 — last-line defense for the whole phase
             _log_resolution(
                 meta, MatchStatus.WORKER_ERROR, None, None, f"worker error: {e}",
