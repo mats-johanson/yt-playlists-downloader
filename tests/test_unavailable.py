@@ -10,11 +10,11 @@ def test_per_run_unavailable_recorded():
     assert tr.count_for("MyPlaylist") == 1
 
 
-def test_bot_block_phrases_recorded():
+def test_rate_limited_video_is_not_recorded_as_unavailable():
     tr = UnavailableTracker()
-    tr.record_error("MyPlaylist", "Sign in to confirm you're not a bot")
-    assert tr.is_bot_blocked("MyPlaylist")
-    assert tr.any_bot_blocked()
+    tr.record_error("P", "[youtube] abc123DEF45: Video unavailable. This content isn't available, try again later. "
+                         "The current session has been rate-limited by YouTube for up to an hour.")
+    assert tr.entries() == []
 
 
 def test_reset_run_state_clears_per_run_only(tmp_path):
@@ -73,21 +73,16 @@ def test_transient_unavailable_not_marked_dead(tmp_path):
     assert not dead.exists() or dead.read_text() == ""
 
 
-def test_bare_403_circuit_breaks_run_not_marks_dead(tmp_path):
-    """An HTTP 403 on the video data fetch means YT is rate-limiting OUR client.
-    The video is fine; we just need to stop hammering. The dead-list must NOT
-    grow on a 403 (the video isn't dead), but bot-block circuit MUST trip so
-    we don't deepen the rate-limit hole.
+def test_bare_403_never_marks_dead(tmp_path):
+    """An HTTP 403 on the video data fetch is usually about that one video's
+    format, sometimes YouTube refusing us. Either way the video is fine, so the
+    dead-list must NOT grow.
     """
     dead = tmp_path / "dead.txt"
     tr = UnavailableTracker(dead_videos_file=dead)
-    tr.record_error(
-        "MyPlaylist",
-        "[youtube] LIVE12345: ERROR: unable to download video data: "
-        "HTTP Error 403: Forbidden",
-    )
-    assert tr.any_bot_blocked()
-    assert tr.is_bot_blocked("MyPlaylist")
+    message = "[youtube] LIVE12345: ERROR: unable to download video data: HTTP Error 403: Forbidden"
+    tr.record_error("MyPlaylist", message)
+    assert tr.entries() == []
     assert not tr.is_known_dead("LIVE12345")
     assert not dead.exists() or dead.read_text() == ""
 
@@ -103,3 +98,10 @@ def test_dead_file_comments_ignored(tmp_path):
     tr = UnavailableTracker(dead_videos_file=dead)
     assert tr.is_known_dead("DEAD12345")
     assert tr.is_known_dead("DEAD67890")
+
+
+def test_age_restricted_video_is_skipped_for_good(tmp_path):
+    # The tool has no YouTube sign-in, so it can never download this one; the others are fine.
+    tr = UnavailableTracker(dead_videos_file=tmp_path / "dead.txt")
+    tr.record_error("P", "ERROR: [youtube] abc123DEF45: Sign in to confirm your age. This video may be inappropriate")
+    assert tr.is_known_dead("abc123DEF45")

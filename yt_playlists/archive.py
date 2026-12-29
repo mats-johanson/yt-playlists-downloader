@@ -63,6 +63,21 @@ def filter_new(
     return [vid for vid in video_ids if f"{prefix}{vid}" not in archived]
 
 
+def forget(
+    path: Path, video_ids: list[str], extractor: str = config.YTDLP_ARCHIVE_PREFIX
+) -> None:
+    """Drop these videos from the archive, so a later run may download them again."""
+    if not path.exists():
+        return
+    dropped = {f"{extractor} {vid}" for vid in video_ids}
+    lines = path.read_text(encoding="utf-8").splitlines()
+    kept = [line for line in lines if line.strip() not in dropped]
+    if len(kept) != len(lines):
+        rewritten = path.with_suffix(".tmp")
+        rewritten.write_text("".join(f"{line}\n" for line in kept), encoding="utf-8")
+        rewritten.replace(path)     # in one step: a full disk mustn't cost the whole history
+
+
 def count_archived(path: Path) -> int:
     if not path.exists():
         return 0

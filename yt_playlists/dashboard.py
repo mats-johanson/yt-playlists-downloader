@@ -11,8 +11,10 @@ control). Pick at runtime via `make_dashboard(mode=…)`. Mode selection lives i
 
 from __future__ import annotations
 
+import datetime as dt
 import threading
 from abc import abstractmethod
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Protocol
@@ -24,6 +26,7 @@ from rich.progress import BarColumn, Progress, ProgressColumn, SpinnerColumn
 from rich.text import Text
 
 from .config import PLAYLIST_NAME_COL_WIDTH
+from .failures import Failure
 from .outcomes import OutcomeReason
 
 BAR_WIDTH = 22
@@ -32,11 +35,9 @@ TITLE_WIDTH = 40
 
 _OUTCOME_LABEL: dict[OutcomeReason, str] = {
     OutcomeReason.DONE: "done",
-    # EMPTY only reaches the dashboard for playlists where scan saw new videos
-    # (has_work filter in __main__). Getting 0 downloads means yt-dlp tried all
-    # N and every one failed — typically unavailable/private/age-restricted.
     OutcomeReason.EMPTY: "skipped (all failed)",
-    OutcomeReason.BOT_BLOCKED: "bot-blocked",
+    OutcomeReason.GAVE_UP: "the rest next time",
+    OutcomeReason.STOPPED: "stopped",
     OutcomeReason.ERROR: "error",
 }
 
@@ -77,7 +78,7 @@ class _StatusColumn(ProgressColumn):
             return Text("✓", style="bold green")
         if reason is OutcomeReason.EMPTY:
             return Text("•", style="dim")
-        if reason in (OutcomeReason.BOT_BLOCKED, OutcomeReason.ERROR):
+        if reason in (OutcomeReason.GAVE_UP, OutcomeReason.STOPPED, OutcomeReason.ERROR):
             return Text("✗", style="bold red")
         pct = int(task.percentage or 0)
         return Text(f"{pct:>3}%", style="cyan")
@@ -295,6 +296,29 @@ class PlainDashboard(Dashboard):
 
     def add_playlist(self, name: str, total_new: int) -> _PlainHandle:
         return _PlainHandle(self._console, name, total_new)
+
+
+# --- Waiting for YouTube --------------------------------------------------
+
+_WHY_WAITING = {
+    Failure.REFUSED: "YouTube asked us to slow down.",
+    Failure.NO_CONNECTION: "No answer over the internet.",
+    Failure.UNCLEAR: "Many songs failed in a row.",
+}
+
+
+def pause_announcer(console: Console) -> Callable[[float, Failure], None]:
+    """For `Backoff(on_pause=…)`: tells the user that nothing is stuck, and until when we wait."""
+
+    def announce(seconds: float, failure: Failure) -> None:
+        until = dt.datetime.now() + dt.timedelta(seconds=seconds)
+        length = f"{seconds / 60:.0f} min" if seconds >= 60 else f"{seconds:.0f} s"
+        console.print(
+            f"[yellow]{_WHY_WAITING[failure]}[/] Trying again at {until:%H:%M} (in {length}). "
+            f"Finished songs are saved; you can also stop and run again later."
+        )
+
+    return announce
 
 
 # --- Factory --------------------------------------------------------------

@@ -4,11 +4,10 @@ Uses `extract_flat="in_playlist"` so we get flat metadata (id, title, duration,
 uploader) per candidate without a full info fetch each. Detail fetch only on
 the eventual winner during the download phase.
 
-A shared `UnavailableTracker` short-circuits the search if a global YouTube
-bot-block has already been observed. Without that hook, the download phase's
-circuit-breaker would still let 487 ytsearch calls fan out during resolve and
-each one would burn through 5 candidates worth of failing extraction, badly
-polluting the match cache with `Unmatched` rows.
+"YouTube has nothing" and "YouTube didn't answer" are different: the first is an
+empty list, the second a `NoAnswer`. YouTube refuses searches for a while after
+many of them; matching a whole library from nothing can get there, and without
+the difference every song after that point would be reported unmatched.
 """
 
 from __future__ import annotations
@@ -17,9 +16,9 @@ import logging
 
 from yt_dlp import YoutubeDL
 
+from .backoff import Backoff, NoAnswer, ask
 from .run_log import event
 from .tracks import YtCandidate
-from .unavailable import UnavailableTracker
 from .ydl_logger import YDLLogger
 
 _log = logging.getLogger(__name__)
@@ -31,34 +30,38 @@ _SEARCH_OPTS = {
     "noprogress": True,
     "skip_download": True,
     "force_ipv4": True,
-    "extractor_args": {"youtube": {"player_client": ["default", "web_embedded"]}},
+    "extractor_args": {"youtube": {
+        "player_client": ["default", "web_embedded"],
+        # Without this, a reply with its results missing looks like "nothing found".
+        "raise_incomplete_data": ["1"],
+    }},
 }
 
 
-def youtube_search(
-    query: str,
-    n: int = 5,
-    *,
-    unavailable: UnavailableTracker | None = None,
-) -> list[YtCandidate]:
-    """Return up to `n` candidate YouTube videos for `query`.
+class YouTubeSearch:
+    """`search(query, n)` for all matcher workers of one run; they wait together
+    (`backoff`) when YouTube doesn't answer. Raises NoAnswer when it never answers."""
 
-    If `unavailable` is provided and any prior search/download in this run
-    tripped YouTube's bot-check, returns `[]` without contacting YouTube.
-    """
-    if unavailable is not None and unavailable.any_bot_blocked():
-        event(_log, "search-skipped", query=query, reason="bot-block")
-        return []
-    url = f"ytsearch{n}:{query}"
+    def __init__(self, backoff: Backoff):
+        self._backoff = backoff
+
+    def __call__(self, query: str, n: int) -> list[YtCandidate]:
+        return ask(self._backoff, query, lambda: _search_logged(query, n))
+
+
+def _search_logged(query: str, n: int) -> list[YtCandidate]:
     try:
-        with YoutubeDL({**_SEARCH_OPTS, "logger": YDLLogger(f"search: {query}")}) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except Exception as e:  # noqa: BLE001 — a failed search is an unmatched track, not a crash
+        return _search_once(query, n)
+    except Exception as e:
         event(_log, "search-failed", level=logging.WARNING, query=query, error=str(e))
-        return []
-    if not info:
-        event(_log, "search-failed", level=logging.WARNING, query=query, error="no search results info")
-        return []
+        raise
+
+
+def _search_once(query: str, n: int) -> list[YtCandidate]:
+    with YoutubeDL({**_SEARCH_OPTS, "logger": YDLLogger(f"search: {query}")}) as ydl:
+        info = ydl.extract_info(f"ytsearch{n}:{query}", download=False)
+    if info is None:
+        raise NoAnswer("YouTube sent an empty reply")
     return [
         YtCandidate.from_flat_entry(entry)
         for entry in info.get("entries") or []

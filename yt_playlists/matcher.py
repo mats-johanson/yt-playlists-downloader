@@ -7,9 +7,14 @@ Split into:
 - `is_same_recording(track, candidate) -> bool` — stricter pure check for
   "this YouTube-playlist video is a copy of that Spotify song".
 
+`resolve` asks YouTube for the song's ISRC first: the code that names one exact
+recording, which YouTube indexes for uploads that labels deliver. Only when that
+finds nothing does it search by words and let `score` choose.
+
 Signal set ported from spotDL (artist similarity, exponential duration decay,
-forbidden-words penalty for live/cover/karaoke/instrumental/remix when not
-in the original title, explicit-flag mismatch penalty).
+a penalty for version words like live/bootleg/remix the original title lacks).
+On top of the score, `_refusal` rules out uploads that can't be the song, and an
+upload `is_same_recording` recognises always goes before one it doesn't.
 """
 
 from __future__ import annotations
@@ -28,7 +33,16 @@ from .tracks import ResolvedTrack, SpotifyTrackMeta, Unmatched, YtCandidate
 _TOKEN_RE = re.compile(r"[^\W_]+", re.UNICODE)
 _PARENTHETICAL_RE = re.compile(r"[\(\[\{][^\)\]\}]*[\)\]\}]")
 _SUFFIX_DASH_RE = re.compile(r"\s+-\s+.*$")  # " - 2019 Remaster", " - Live", etc.
-_VERSION_WORDS = frozenset(config.SAME_RECORDING_VERSION_WORDS)
+_FEATURING_RE = re.compile(r"\s+(?:feat|ft|featuring)\b.*?(?=\s-\s|$)", re.IGNORECASE)
+_BRACKETED_GUEST_RE = re.compile(r"[\(\[]\s*(?:feat|ft|featuring|with)\b[^\)\]]*[\)\]]", re.IGNORECASE)
+_PART_RE = re.compile(r"\bpart\s*(\d+|[ivx]+)\b")
+_APOSTROPHES = str.maketrans("", "", "'’‘ʼ`´")
+_SPELLED_OUT = {"pt": "part"}
+
+# Channels YouTube fills from label deliveries end in " - Topic"; most name the artist
+# ("Burial - Topic"), these name nobody.
+_AUTOMATIC_CHANNEL_SUFFIX = " - Topic"
+_NAMELESS_CHANNELS = ("Release - Topic", "Various Artists - Topic")
 
 
 # ---------------------------------------------------------------------------
@@ -43,14 +57,15 @@ def normalize_text(s: str) -> str:
     combining marks (Unicode category Mn). Crucially do NOT `encode("ascii", "ignore")`
     — that wipes Cyrillic/Greek/CJK entirely, which is what caused tracks like
     `ЗОМБ — Даже не половина` to score 0 against any candidate.
+    Apostrophes go too: "It's" and "Its" are one word.
     """
-    s = unicodedata.normalize("NFKD", s)
+    s = unicodedata.normalize("NFKD", s.translate(_APOSTROPHES))
     s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
     return s.lower()
 
 
 def tokens(s: str) -> set[str]:
-    return set(_TOKEN_RE.findall(normalize_text(s)))
+    return {_SPELLED_OUT.get(word, word) for word in _TOKEN_RE.findall(normalize_text(s))}
 
 
 def jaccard(a: set[str], b: set[str]) -> float:
@@ -69,18 +84,43 @@ def coverage(needle: set[str], haystack: set[str]) -> float:
 
 
 def strip_for_search(title: str) -> str:
-    """Spotify titles often carry `(Remastered)`, `- 2019 Mix` — strip for the
-    YouTube search query (improves recall). Kept intact for scoring."""
+    """The song's own name: the title without `(Remastered)`, `- 2019 Mix`, `feat. X`.
+    A title that is nothing but such a part stays whole."""
+    return _name_outside_brackets(title) or title.strip()
+
+
+def _name_outside_brackets(title: str) -> str:
     out = _PARENTHETICAL_RE.sub("", title)
     out = _SUFFIX_DASH_RE.sub("", out)
-    return out.strip()
-
-
-def build_search_query(track: SpotifyTrackMeta) -> str:
-    return f"{track.artist} {strip_for_search(track.title)}".strip()
+    return _FEATURING_RE.sub("", out).strip()
 
 
 _ARTIST_SPLIT_RE = re.compile(r"\s*[,&]\s*|\s+(?:feat\.?|ft\.?|with)\s+", re.IGNORECASE)
+
+
+def _individual_artists(track: SpotifyTrackMeta) -> list[str]:
+    """The credited artists, without tags like the country in "Antares (UK)"."""
+    names = (a.strip() for a in _ARTIST_SPLIT_RE.split(track.artist))
+    return [_PARENTHETICAL_RE.sub("", a).strip() or a for a in names if a]
+
+
+def build_search_queries(track: SpotifyTrackMeta) -> list[str]:
+    """Word searches for `track`, in the order to try them, without repeats.
+
+    The full title finds the right mix; the bare song name finds uploads that
+    don't spell the version the way Spotify does; the last one reaches the
+    artist's automatic channel, which the others often miss for lesser-known songs.
+    """
+    song = strip_for_search(track.title)
+    if not song:
+        return []
+    main_artist = next(iter(_individual_artists(track)), "")
+    queries = (
+        f"{track.artist} {track.title}",
+        f"{track.artist} {song}",
+        f"{song} {main_artist} Topic",
+    )
+    return list(dict.fromkeys(" ".join(q.split()) for q in queries))
 
 
 def artist_similarity(track: SpotifyTrackMeta, candidate: YtCandidate) -> float:
@@ -96,10 +136,29 @@ def artist_similarity(track: SpotifyTrackMeta, candidate: YtCandidate) -> float:
     if not track.artist:
         return 0.0
     haystack = tokens(f"{candidate.uploader or ''} {candidate.title}")
-    individual_artists = [a.strip() for a in _ARTIST_SPLIT_RE.split(track.artist) if a.strip()]
+    individual_artists = _individual_artists(track)
     if not individual_artists:
         return 0.0
-    return max(coverage(tokens(a), haystack) for a in individual_artists)
+    return max(_share_named(a, haystack) for a in individual_artists)
+
+
+def _names_artist(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
+    """The video or its channel names one of the credited artists."""
+    words = tokens(f"{candidate.uploader or ''} {candidate.title}")
+    return any(_is_named(artist, words) for artist in _individual_artists(track))
+
+
+def _is_named(artist: str, words: set[str]) -> bool:
+    name = tokens(artist)
+    share = _share_named(artist, words)
+    enough_words = share * len(name) >= min(config.MATCH_ARTIST_MIN_WORDS, len(name))
+    return enough_words and share >= config.MATCH_ARTIST_MIN_SIMILARITY
+
+
+def _share_named(artist: str, words: set[str]) -> float:
+    """How much of the artist's name is in `words`; "Atom TM" is all of "AtomTM"."""
+    written_together = "".join(_TOKEN_RE.findall(normalize_text(artist)))
+    return 1.0 if written_together in words else coverage(tokens(artist), words)
 
 
 def title_similarity(track: SpotifyTrackMeta, candidate: YtCandidate) -> float:
@@ -116,17 +175,12 @@ def duration_score(track: SpotifyTrackMeta, candidate: YtCandidate) -> float:
 
 
 def forbidden_penalty(track: SpotifyTrackMeta, candidate: YtCandidate) -> float:
-    """Penalize candidates whose title contains words the original doesn't.
+    """Rank down videos whose title has version words the Spotify song doesn't.
 
-    E.g., a studio track matched to a 'Live' or 'Cover' video.
+    E.g., a studio track matched to a 'Live' or 'Bootleg' video.
     """
-    track_norm = normalize_text(track.title)
-    cand_norm = normalize_text(candidate.title)
-    penalty = 0.0
-    for word in config.MATCH_FORBIDDEN_TOKENS:
-        if word in cand_norm and word not in track_norm:
-            penalty += config.MATCH_FORBIDDEN_PENALTY
-    return penalty
+    added = _only_in_video(_version_words, track, candidate)
+    return config.MATCH_VERSION_WORD_PENALTY * len(added)
 
 
 @dataclass(frozen=True)
@@ -152,30 +206,68 @@ def score_candidate(track: SpotifyTrackMeta, candidate: YtCandidate) -> _Score:
 def score(
     track: SpotifyTrackMeta, candidates: list[YtCandidate]
 ) -> tuple[_Score | None, list[_Score]]:
-    """Return (best, all_ranked). best is None if no candidate clears the bar."""
+    """Return (best, all_ranked): the exact recording first, then by score.
+    best is None if no candidate can be the song."""
     if not candidates:
         return None, []
     ranked = sorted(
         (score_candidate(track, c) for c in candidates),
-        key=lambda s: s.score,
+        key=lambda s: _preference(track, s),
         reverse=True,
     )
-    best = ranked[0]
-    if best.score < config.MATCH_THRESHOLD:
-        return None, ranked
-    if best.artist_sim < config.MATCH_ARTIST_MIN_SIMILARITY:
-        return None, ranked
+    best = next((s for s in ranked if _refusal(track, s) is None), None)
     return best, ranked
+
+
+def _refusal(track: SpotifyTrackMeta, scored: _Score) -> str | None:
+    """Why this upload can't be the song, in words for the log; None if it can."""
+    candidate = scored.candidate
+    if not _core_title_covered(track, candidate):
+        return "closest upload has another title"
+    gap = _length_gap(track, candidate)
+    if gap is None:
+        return "closest upload has no known length"
+    if gap > config.MATCH_MAX_LENGTH_GAP_S:
+        return f"closest upload is {candidate.duration_s:.0f} s long, the song {track.duration_s:.0f} s"
+    if added := _only_in_video(_wrong_sounds, track, candidate):
+        return f"closest upload has another sound ({', '.join(sorted(added))})"
+    if missing := _wrong_sounds(track.title) - _wrong_sounds(candidate.title):
+        return f"closest upload isn't the {', '.join(sorted(missing))} version"
+    if _names_nobody(candidate) and is_same_recording(track, candidate):
+        return None   # naming no artist costs it the score, but title and length settle it
+    if not _names_artist(track, candidate):
+        return "closest upload doesn't name the artist"
+    if scored.score < config.MATCH_THRESHOLD:
+        return f"below threshold (best score {scored.score:.1f} < {config.MATCH_THRESHOLD})"
+    return None
+
+
+def _preference(track: SpotifyTrackMeta, scored: _Score) -> tuple[bool, float]:
+    """Sort key: a fan version that names the artist can outscore the exact upload that doesn't."""
+    return is_same_recording(track, scored.candidate), scored.score
+
+
+def _names_nobody(candidate: YtCandidate) -> bool:
+    return candidate.uploader in _NAMELESS_CHANNELS
+
+
+def _is_another_artists_channel(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
+    """An automatic channel that names an artist, and not one of the song's."""
+    return (
+        (candidate.uploader or "").endswith(_AUTOMATIC_CHANNEL_SUFFIX)
+        and not _names_nobody(candidate)
+        and not _names_artist(track, candidate)
+    )
 
 
 def is_same_recording(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
     """Is `candidate` the very recording `track` is, not just the same song?
 
-    Stricter than `score()`, which ranks search results already about this
-    track: there, artist + title words reach the threshold on their own, so an
-    extended mix, bootleg or dub of the song passes. Here a wrong "yes" means
-    a song the user added to a YouTube playlist never gets downloaded, so every
-    signal must agree and anything unknown counts as "no".
+    Stricter than `score()`, which picks from search results already about this
+    track and settles for a remix or bootleg of the right length when there is
+    nothing better. Here a wrong "yes" means a song the user added to a YouTube
+    playlist never gets downloaded, so every signal must agree and anything
+    unknown counts as "no".
 
     The artist is the one signal that may be missing: YouTube Music uploads
     name only the song, on channels like "Release - Topic". A near-exact
@@ -184,11 +276,12 @@ def is_same_recording(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
     gap = _length_gap(track, candidate)
     if gap is None or gap > config.SAME_RECORDING_MAX_LENGTH_GAP_S:
         return False
-    if not _core_title_covered(track, candidate) or _version_words_differ(track, candidate):
+    if not _core_title_covered(track, candidate) or _versions_differ(track, candidate):
         return False
-    return (
+    return _names_artist(track, candidate) or (
         gap <= config.SAME_RECORDING_TITLE_ONLY_MAX_GAP_S
-        or artist_similarity(track, candidate) >= config.MATCH_ARTIST_MIN_SIMILARITY
+        and bool(_name_outside_brackets(track.title))     # "(Intro)" alone says too little
+        and not _is_another_artists_channel(track, candidate)
     )
 
 
@@ -201,21 +294,49 @@ def _length_gap(track: SpotifyTrackMeta, candidate: YtCandidate) -> float | None
 
 def _core_title_covered(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
     """Every word of the Spotify title, minus "(feat. …)" / "- Radio Edit"-style
-    tails, appears in the video title."""
-    return coverage(tokens(strip_for_search(track.title)), tokens(candidate.title)) == 1.0
+    tails, appears in the video title. "and" doesn't count: it may be an "&"."""
+    words = tokens(strip_for_search(track.title))
+    return coverage(words - {"and"} or words, tokens(candidate.title)) == 1.0
 
 
-def _version_words_differ(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
-    """One side carries a version word ("remix", "bootleg", …) the other lacks.
+def _versions_differ(track: SpotifyTrackMeta, candidate: YtCandidate) -> bool:
+    """The titles name different versions of the song: a version word ("remix",
+    "bootleg", …) on one side only, another remixer, or another part number."""
+    named = _version_words(track.title)
+    if named - _version_words(candidate.title) or _only_in_video(_version_words, track, candidate):
+        return True
+    if _part_numbers(track.title) != _part_numbers(candidate.title):
+        return True
+    return bool(named) and not _whose_version(track.title) <= tokens(candidate.title)
 
-    Whole words only: "Alive" is not "live". A video-side word the Spotify
-    artist explains ("Dub Pistols" → "dub") doesn't count.
-    """
-    video_words = tokens(candidate.title)
-    spotify_title_words = tokens(track.title)
-    only_in_video = (video_words & _VERSION_WORDS) - spotify_title_words - tokens(track.artist)
-    only_in_spotify = (spotify_title_words & _VERSION_WORDS) - video_words
-    return bool(only_in_video or only_in_spotify)
+
+def _version_words(title: str) -> set[str]:
+    """Whole words only: "Alive" is not "live"."""
+    return (tokens(title) & config.VERSION_WORDS) | _wrong_sounds(title)
+
+
+def _wrong_sounds(title: str) -> set[str]:
+    words = tokens(title)
+    return {start for start in config.MATCH_WRONG_SOUND_WORDS if any(w.startswith(start) for w in words)}
+
+
+def _only_in_video(
+    words_in: Callable[[str], set[str]], track: SpotifyTrackMeta, candidate: YtCandidate
+) -> set[str]:
+    """What `words_in` finds in the video title but not in the song's title. A word
+    the Spotify artist explains ("Dub Pistols" → "dub") doesn't count."""
+    return words_in(candidate.title) - words_in(track.title) - words_in(track.artist)
+
+
+def _whose_version(title: str) -> set[str]:
+    """The words that tell one remix from another: all but the guests, whom video
+    titles often leave out, and words every version may carry."""
+    without_guests = _FEATURING_RE.sub("", _BRACKETED_GUEST_RE.sub("", title))
+    return tokens(without_guests) - {"and", "mix", "version", "original"}
+
+
+def _part_numbers(title: str) -> set[str]:
+    return set(_PART_RE.findall(re.sub(r"\bpt\b\.?", "part", normalize_text(title))))
 
 
 # ---------------------------------------------------------------------------
@@ -229,27 +350,32 @@ def resolve(
     track: SpotifyTrackMeta,
     search_fn: SearchFn,
 ) -> ResolvedTrack | Unmatched:
-    """Search YouTube for `track`, score, decide.
+    """Search YouTube for `track` until the exact recording turns up; failing
+    that, take the best other version of the right length.
 
     `search_fn(query, n_candidates) -> list[YtCandidate]` is injected so tests
-    can supply fixture data.
+    can supply fixture data. It raises when YouTube doesn't answer; an empty
+    list means YouTube has nothing.
     """
-    query = build_search_query(track)
-    candidates = search_fn(query, config.YT_SEARCH_CANDIDATES)
-    best, ranked = score(track, candidates)
+    by_code = _find_by_recording_code(track, search_fn)
+    if by_code is not None:
+        return by_code
 
-    if best is None:
-        # If we have ANY candidate, surface the top one as a starting suggestion
-        # the user can override.
-        top = ranked[0].candidate.video_id if ranked else None
-        top_score = ranked[0].score if ranked else 0.0
-        return Unmatched(
-            spotify=track,
-            best_candidate_video_id=top,
-            best_score=top_score,
-            reason=f"below threshold (best score {top_score:.1f} < {config.MATCH_THRESHOLD})",
-        )
+    seen: list[_Score] = []
+    other_version: _Score | None = None
+    for query in build_search_queries(track):
+        best, ranked = score(track, search_fn(query, config.YT_SEARCH_CANDIDATES))
+        if best is not None and is_same_recording(track, best.candidate):
+            return _matched_by_words(track, best)
+        if best is not None and (other_version is None or best.score > other_version.score):
+            other_version = best
+        seen += ranked
+    if other_version is not None:
+        return _matched_by_words(track, other_version)
+    return _unmatched(track, seen)
 
+
+def _matched_by_words(track: SpotifyTrackMeta, best: _Score) -> ResolvedTrack:
     return ResolvedTrack(
         youtube_video_id=best.candidate.video_id,
         spotify=track,
@@ -258,4 +384,45 @@ def resolve(
             f"matched artist_sim={best.artist_sim:.2f} title_sim={best.title_sim:.2f} "
             f"duration_sim={best.duration_sim:.2f} penalty={best.penalty:.1f}"
         ),
+    )
+
+
+def _find_by_recording_code(track: SpotifyTrackMeta, search_fn: SearchFn) -> ResolvedTrack | None:
+    """The upload YouTube lists under the song's ISRC, if it is as long as the song.
+
+    Measured 2026-12-29: 464 of 501 codes found an upload that long, and all 464
+    had the song's title. The artist alone is accepted too, because titles may be
+    spelled in another alphabet; neither means the hit isn't about the code.
+    """
+    if not track.isrc:
+        return None
+    for candidate in search_fn(track.isrc, 1):
+        gap = _length_gap(track, candidate)
+        if (
+            gap is not None
+            and gap <= config.SAME_RECORDING_TITLE_ONLY_MAX_GAP_S
+            and (_core_title_covered(track, candidate) or _names_artist(track, candidate))
+            and not _only_in_video(_wrong_sounds, track, candidate)
+        ):
+            return ResolvedTrack(
+                youtube_video_id=candidate.video_id,
+                spotify=track,
+                match_reason=f"matched recording code {track.isrc}",
+            )
+    return None
+
+
+def _unmatched(track: SpotifyTrackMeta, seen: list[_Score]) -> Unmatched:
+    """Keeps the closest upload as a starting suggestion the user can override with."""
+    if not seen:
+        return Unmatched(
+            spotify=track, best_candidate_video_id=None, best_score=0.0,
+            reason="YouTube found nothing",
+        )
+    closest = max(seen, key=lambda s: (_core_title_covered(track, s.candidate), s.score))
+    return Unmatched(
+        spotify=track,
+        best_candidate_video_id=closest.candidate.video_id,
+        best_score=closest.score,
+        reason=_refusal(track, closest) or "",
     )

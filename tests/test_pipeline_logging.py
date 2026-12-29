@@ -1,16 +1,23 @@
 """What the resolve and plan phases write to the run log."""
 
+import io
+
 import pytest
+from rich.console import Console
 
 from yt_playlists import run_log
+from yt_playlists.backoff import NoAnswer
+from yt_playlists.discovery_dates import DiscoveryDates
 from yt_playlists.match_cache import MatchCache
 from yt_playlists.overrides import Overrides
-from yt_playlists.pipeline import _log_plan, _TrackResolver, _UnmatchedList
+from yt_playlists.pipeline import Pipeline, _log_plan, _TrackResolver, _UnmatchedList
+from yt_playlists.sources import DiscoveredPlaylist
 from yt_playlists.tracks import (
     PlannedFolder,
     ResolvedTrack,
     SkippedCopy,
     SpotifyTrackMeta,
+    UnresolvedTrack,
     YtCandidate,
 )
 from yt_playlists.unavailable import UnavailableTracker
@@ -28,13 +35,18 @@ def log_lines(tmp_path):
     run_log.shutdown()
 
 
-def _resolver(tmp_path, overrides_toml=""):
+def _no_search(query, n):
+    raise AssertionError(f"searched for {query}")
+
+
+def _resolver(tmp_path, overrides_toml="", *, search=_no_search, unavailable=None):
     (tmp_path / "overrides.toml").write_text(overrides_toml, encoding="utf-8")
     return _TrackResolver(
         cache=MatchCache(tmp_path / "cache.json"),
         overrides=Overrides(tmp_path / "overrides.toml"),
         unmatched=_UnmatchedList(tmp_path / "unmatched.txt"),
-        unavailable=UnavailableTracker(),
+        unavailable=unavailable or UnavailableTracker(),
+        search=search,
     )
 
 
@@ -55,6 +67,49 @@ def test_cache_hit_resolution_line(tmp_path, log_lines):
     ]
 
 
+def test_song_youtube_would_not_search_for_is_not_called_unmatched(tmp_path, log_lines):
+    def refused(query, n):
+        raise NoAnswer("YouTube keeps refusing searches")
+
+    result = _resolver(tmp_path, search=refused).resolve_one(_GLUE)
+    assert not result.searched
+    assert log_lines() == [
+        "WARNING resolved status=not-searched spotify=sp-glue video=- score=- "
+        'artist=Bicep title=Glue reason="YouTube keeps refusing searches"'
+    ]
+    assert not (tmp_path / "unmatched.txt").exists()
+    assert MatchCache(tmp_path / "cache.json").get("sp-glue") is None
+
+
+def test_song_in_several_playlists_is_looked_up_once(tmp_path, monkeypatch):
+    pipeline = Pipeline(
+        console=Console(file=io.StringIO()), spotify_tag="", youtube_urls=[],
+        cache=MatchCache(tmp_path / "cache.json"), overrides=Overrides(tmp_path / "none.toml"),
+        unavailable=UnavailableTracker(), discovery_dates=DiscoveryDates(tmp_path / "dates.json"),
+        unmatched_log=tmp_path / "unmatched.txt",
+    )
+    asked = []
+    monkeypatch.setattr(pipeline._resolver, "_search", lambda q, n: asked.append(q) or [])
+    playlists = [
+        DiscoveredPlaylist(folder_name=n, archive_id=n, source_label=n, tracks=[UnresolvedTrack(spotify=_GLUE)])
+        for n in ("Deep", "Cool")
+    ]
+    resolved = pipeline.resolve_spotify(playlists)
+    assert [len(unmatched) for _, _, unmatched in resolved] == [1, 1]
+    assert len(asked) == len(set(asked))
+    assert len((tmp_path / "unmatched.txt").read_text().splitlines()) == 1
+
+
+def test_known_dead_video_is_never_matched_again(tmp_path):
+    dead = tmp_path / "dead.txt"
+    dead.write_text("gone\n")
+    found = [YtCandidate("gone", "Bicep - Glue", duration_s=270), YtCandidate("alive", "Bicep - Glue", duration_s=272)]
+    result = _resolver(
+        tmp_path, search=lambda q, n: found, unavailable=UnavailableTracker(dead_videos_file=dead),
+    ).resolve_one(_GLUE)
+    assert result.youtube_video_id == "alive"
+
+
 def test_plan_lines_name_folder_counts_and_each_skipped_copy(log_lines):
     folder = PlannedFolder(
         folder_name="Deep",
@@ -72,3 +127,23 @@ def test_plan_lines_name_folder_counts_and_each_skipped_copy(log_lines):
         'INFO copy-skipped folder=Deep spotify=sp-glue video=v3 '
         'video_title="Bicep - Glue (Official Audio)" artist=Bicep title=Glue',
     ]
+
+
+def test_ctrl_c_ends_the_waiting_of_the_other_searches(tmp_path, monkeypatch):
+    pipeline = Pipeline(
+        console=Console(file=io.StringIO()), spotify_tag="[DJ]", youtube_urls=[],
+        cache=MatchCache(tmp_path / "cache.json"), overrides=Overrides(tmp_path / "overrides.toml"),
+        unavailable=UnavailableTracker(), discovery_dates=DiscoveryDates(tmp_path / "dates.json"),
+        unmatched_log=tmp_path / "unmatched.txt",
+    )
+
+    def interrupted(song):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(pipeline, "_resolve_safely", interrupted)
+    playlist = DiscoveredPlaylist(
+        folder_name="Deep", archive_id="spotify:x", source_label="spotify:Deep", tracks=[UnresolvedTrack(spotify=_GLUE)],
+    )
+    with pytest.raises(KeyboardInterrupt):
+        pipeline.resolve_spotify([playlist])
+    assert pipeline._backoff.is_stopped

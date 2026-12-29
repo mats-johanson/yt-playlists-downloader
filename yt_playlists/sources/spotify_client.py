@@ -6,15 +6,42 @@ Just paging and rate-limit-aware retry. No business logic. Discovery and
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterator
 
+import requests
 import spotipy
 
-from ..auth.spotify_pkce import AuthError, get_auth_manager, post_token_chmod
+from ..auth.spotify_pkce import AuthError, get_auth_manager, logout, post_token_chmod
+from ..run_log import event
+
+_log = logging.getLogger(__name__)
+
+# What Spotify answers when a saved sign-in has expired (180 days after signing
+# in, however often it is used) or was withdrawn in the account settings.
+_SIGN_IN_NO_LONGER_VALID = "invalid_grant"
+
+
+class _SignInNoLongerValid(AuthError):
+    """Only signing in again helps."""
 
 
 def make_client() -> spotipy.Spotify:
-    """Build an authenticated Spotify client. Triggers OAuth on first run."""
+    """Build an authenticated Spotify client.
+
+    Opens the sign-in page in the browser on the first run, and again when the
+    saved sign-in is no longer valid.
+    """
+    try:
+        return _connect()
+    except _SignInNoLongerValid:
+        event(_log, "sign-in-expired", level=logging.WARNING, source="spotify")
+    print("Your Spotify sign-in has expired. Opening the sign-in page in your browser…")
+    logout()
+    return _connect()
+
+
+def _connect() -> spotipy.Spotify:
     auth = get_auth_manager()
     client = spotipy.Spotify(
         auth_manager=auth,
@@ -27,13 +54,21 @@ def make_client() -> spotipy.Spotify:
     # discovery loop. Also gives us a clear error point.
     try:
         client.current_user()
+    except spotipy.SpotifyOauthError as e:
+        if e.error == _SIGN_IN_NO_LONGER_VALID:
+            raise _SignInNoLongerValid(f"Spotify didn't accept the sign-in ({e}).") from None
+        raise AuthError(f"Spotify couldn't confirm your sign-in ({e}). Try again in a few minutes.") from None
     except spotipy.SpotifyException as e:
+        if e.http_status == 401:
+            raise _SignInNoLongerValid(f"Spotify didn't accept the sign-in ({e}).") from None
         if e.http_status == 403:
             raise AuthError(
                 "Spotify returned 403. The dev-app owner needs a Premium "
                 "subscription as of Feb 2026; verify your account."
             ) from None
         raise
+    except requests.RequestException as e:
+        raise AuthError(f"Couldn't reach Spotify. Check your internet connection and run again. ({e})") from None
     post_token_chmod()
     return client
 

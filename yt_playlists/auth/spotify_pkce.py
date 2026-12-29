@@ -28,6 +28,8 @@ class AuthError(Exception):
 
 def _check_port_free(host: str, port: int) -> None:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    # As the sign-in server does: a port whose last sign-in just finished is free.
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
         s.bind((host, port))
     except OSError as e:

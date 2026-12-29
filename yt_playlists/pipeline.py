@@ -4,6 +4,7 @@ DISCOVER  → fan out source.discover() for each configured source
 RESOLVE   → for each Spotify track: override → cache → matcher
 PLAN      → group + merge into PlannedFolders
 DOWNLOAD  → existing downloader pipeline
+CLEAN UP  → move out files a folder holds twice, fix broken artist tags (cleanup.py)
 SUMMARY   → render report
 
 Each phase is one method on `Pipeline`. `__main__` wires them.
@@ -19,9 +20,13 @@ from pathlib import Path
 from rich.console import Console
 
 from . import config
+from .backoff import Backoff, NoAnswer
+from .cleanup import CleanupReport, apply_cleanup, plan_cleanup
+from .dashboard import pause_announcer
 from .discovery_dates import DiscoveryDates
 from .downloader import Downloader
 from .match_cache import MatchCache
+from .matcher import SearchFn
 from .matcher import resolve as matcher_resolve
 from .outcomes import PlaylistOutcome
 from .overrides import Overrides
@@ -35,9 +40,12 @@ from .tracks import (
     ResolvedTrack,
     SpotifyTrackMeta,
     Unmatched,
+    YtCandidate,
 )
+from .traktor_playlists import playlist_track_keys
+from .traktor_sync import is_traktor_running
 from .unavailable import UnavailableTracker
-from .yt_search import youtube_search
+from .yt_search import YouTubeSearch
 
 _log = logging.getLogger(__name__)
 
@@ -48,6 +56,7 @@ class MatchStatus:
     CACHE_HIT = "cache-hit"
     MATCHED = "matched"
     UNMATCHED = "unmatched"
+    NOT_SEARCHED = "not-searched"
     WORKER_ERROR = "worker-error"
 
 
@@ -75,7 +84,7 @@ def _log_plan(folder: PlannedFolder) -> None:
         songs=len(folder.resolved),
         from_spotify=sum(1 for r in folder.resolved if r.spotify is not None),
         from_youtube=sum(1 for r in folder.resolved if r.spotify is None),
-        unmatched=len(folder.unmatched),
+        unmatched=sum(1 for u in folder.unmatched if u.searched),
         copies_skipped=len(folder.skipped_copies),
         merged=folder.merge_note,
     )
@@ -103,7 +112,7 @@ class _UnmatchedList:
         suggestion = u.best_candidate_video_id or "—"
         line = (
             f'"{u.spotify.spotify_id}" = "{suggestion}"  '
-            f"# {u.spotify.artist} — {u.spotify.title}  (score {u.best_score:.1f})\n"
+            f"# {u.spotify.artist} — {u.spotify.title}  ({u.reason})\n"
         )
         with self._lock, self._path.open("a", encoding="utf-8") as f:
             f.write(line)
@@ -123,11 +132,13 @@ class _TrackResolver:
         overrides: Overrides,
         unmatched: _UnmatchedList,
         unavailable: UnavailableTracker,
+        search: SearchFn,
     ):
         self._cache = cache
         self._overrides = overrides
         self._unmatched = unmatched
         self._unavailable = unavailable
+        self._search = search
 
     def resolve_one(self, meta: SpotifyTrackMeta) -> ResolvedTrack | Unmatched:
         spotify_id = meta.spotify_id
@@ -150,10 +161,13 @@ class _TrackResolver:
             )
             return cached
 
-        result = matcher_resolve(
-            meta,
-            lambda query, n=5: youtube_search(query, n, unavailable=self._unavailable),
-        )
+        try:
+            result = matcher_resolve(meta, self._search_living)
+        except NoAnswer as e:
+            _log_resolution(meta, MatchStatus.NOT_SEARCHED, None, None, str(e), level=logging.WARNING)
+            return Unmatched(
+                spotify=meta, best_candidate_video_id=None, best_score=0.0, reason=str(e), searched=False,
+            )
         if isinstance(result, ResolvedTrack):
             self._cache.put(result)
             _log_resolution(
@@ -167,6 +181,10 @@ class _TrackResolver:
             )
             self._unmatched.add(result)
         return result
+
+    def _search_living(self, query: str, n: int) -> list[YtCandidate]:
+        """Search results without videos a download already found to be gone for good."""
+        return [c for c in self._search(query, n) if not self._unavailable.is_known_dead(c.video_id)]
 
 
 class Pipeline:
@@ -186,8 +204,14 @@ class Pipeline:
         self._spotify_source: Source | None = (
             SpotifySource(tag=spotify_tag) if spotify_tag else None
         )
-        self._youtube_source: Source | None = (
-            YouTubeSource(urls=youtube_urls) if youtube_urls else None
+        self._backoff = Backoff(
+            "search",
+            pauses_s=config.SEARCH_PAUSES_S,
+            max_wait_s=config.SEARCH_MAX_WAIT_S,
+            on_pause=pause_announcer(console),
+        )
+        self._youtube_source: YouTubeSource | None = (
+            YouTubeSource(urls=youtube_urls, backoff=self._backoff) if youtube_urls else None
         )
         self._cache = cache
         self._overrides = overrides
@@ -198,7 +222,13 @@ class Pipeline:
             overrides=overrides,
             unmatched=_UnmatchedList(unmatched_log),
             unavailable=unavailable,
+            search=YouTubeSearch(self._backoff),
         )
+
+    @property
+    def unread_playlists(self) -> list[str]:
+        """Links of YouTube playlists this run couldn't read."""
+        return self._youtube_source.unread if self._youtube_source else []
 
     # --- DISCOVER ---
 
@@ -244,17 +274,15 @@ class Pipeline:
         all_tracks = [t for dpl in discovered for t in dpl.tracks if t.spotify]
         if not all_tracks:
             return [(dpl, [], []) for dpl in discovered]
+        songs = {t.spotify.spotify_id: t.spotify for t in all_tracks}   # one lookup for all its playlists
         self._console.print(
-            f"Resolving [bold]{len(all_tracks)}[/] Spotify track(s) → YouTube…"
+            f"Resolving [bold]{len(songs)}[/] Spotify track(s) → YouTube…"
         )
 
         resolved_by_id: dict[str, ResolvedTrack | Unmatched] = {}
         ex = ThreadPoolExecutor(max_workers=config.RESOLVE_PARALLEL)
-        future_to_id = {
-            ex.submit(self._resolve_safely, t.spotify): t.spotify.spotify_id
-            for t in all_tracks
-        }
         try:
+            future_to_id = {ex.submit(self._resolve_safely, song): spotify_id for spotify_id, song in songs.items()}
             # as_completed → first-done order, not submission order; slow ytsearches
             # don't gate fast ones for the consumer.
             for fut in as_completed(future_to_id):
@@ -263,6 +291,7 @@ class Pipeline:
         except KeyboardInterrupt:
             # Same pattern as Downloader.download_all — don't let __exit__
             # block on wait=True; cancel pending so Ctrl-C is responsive.
+            self._backoff.stop()
             ex.shutdown(wait=False, cancel_futures=True)
             raise
         ex.shutdown(wait=True)
@@ -349,3 +378,26 @@ class Pipeline:
         if not folders:
             return []
         return downloader.download_all(folders)
+
+    # --- CLEAN UP ---
+
+    @staticmethod
+    def clean_up(
+        folders: list[PlannedFolder],
+        *,
+        output_root: Path,
+        archives_dir: Path,
+        holding_dir: Path,
+        traktor_nml: Path,
+    ) -> CleanupReport:
+        """Left for the next run while Traktor is open: it holds the files and the collection."""
+        if is_traktor_running():
+            event(_log, "cleanup-skipped", reason="traktor-open")
+            return CleanupReport(holding_dir, traktor_open=True)
+        plans = plan_cleanup(
+            folders, output_root=output_root,
+            traktor_playlist_keys=playlist_track_keys(traktor_nml),
+        )
+        return apply_cleanup(
+            plans, output_root=output_root, holding_dir=holding_dir, archives_dir=archives_dir,
+        )

@@ -12,23 +12,25 @@ import sys
 import termios
 import threading
 import tty
+from datetime import date
 from pathlib import Path
 
 from rich.console import Console
 
 from . import config
 from .auth.spotify_pkce import AuthError, logout
+from .cleanup import holding_folder
 from .config_loader import load as load_config
-from .dashboard import make_dashboard
+from .dashboard import make_dashboard, pause_announcer
 from .discovery_dates import DiscoveryDates
-from .downloader import Downloader
+from .downloader import Downloader, download_backoff
 from .match_cache import MatchCache
 from .orphan_cleaner import clean_orphans
 from .overrides import Overrides
 from .pipeline import Pipeline
 from .run_log import configure as configure_run_log
 from .run_log import event, new_run_id
-from .summary import render_discovered, render_final_summary
+from .summary import render_discovered, render_final_summary, render_unread_playlists
 from .traktor_smartlists import sync_smartlists
 from .traktor_sync import sync_import_dates
 from .unavailable import UnavailableTracker
@@ -126,8 +128,8 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
     )
     p.add_argument(
         "--traktor-nml",
-        default="/Users/mats/Documents/Native Instruments/Traktor 3.11.1/collection.nml",
-        help="path to Traktor's collection.nml",
+        default=str(config.TRAKTOR_NML),
+        help="path to Traktor's collection.nml (files in its playlists are never moved out)",
     )
     return p.parse_args(argv)
 
@@ -286,6 +288,7 @@ def _run(args: argparse.Namespace, console: Console, run_id: str) -> int:
         return 1
 
     if args.backfill_dates:
+        render_unread_playlists(console, pipeline.unread_playlists, config.RUN_LOG, run_id)
         return _backfill_dates(
             console, spotify_discovered, cache, discovery_dates
         )
@@ -295,6 +298,7 @@ def _run(args: argparse.Namespace, console: Console, run_id: str) -> int:
     render_discovered(console, folders)
 
     if not folders:
+        render_unread_playlists(console, pipeline.unread_playlists, config.RUN_LOG, run_id)
         return 0
 
     mode = _pick_dashboard_mode(args, isatty=sys.stdout.isatty())
@@ -305,20 +309,31 @@ def _run(args: argparse.Namespace, console: Console, run_id: str) -> int:
             dashboard=dashboard,
             unavailable=unavailable,
             cache=cache,
+            backoff=download_backoff(on_pause=pause_announcer(console)),
             debug=args.debug,
         )
         outcomes = pipeline.download(folders, downloader=downloader)
+
+    cleanup = pipeline.clean_up(
+        folders,
+        output_root=config.OUTPUT_ROOT,
+        archives_dir=config.ARCHIVES_DIR,
+        holding_dir=holding_folder(config.REMOVED_FILES_ROOT, config.OUTPUT_ROOT, date.today()),
+        traktor_nml=Path(args.traktor_nml),
+    )
 
     render_final_summary(
         console,
         outcomes,
         folders,
+        cleanup=cleanup,
         archives_dir=config.ARCHIVES_DIR,
         unavailable=unavailable,
         output_root=config.OUTPUT_ROOT,
         unmatched_log=config.UNMATCHED_LOG,
         run_log=config.RUN_LOG,
         run_id=run_id,
+        unread_playlists=pipeline.unread_playlists,
     )
     return 0
 

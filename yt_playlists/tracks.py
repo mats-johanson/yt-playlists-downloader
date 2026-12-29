@@ -105,6 +105,7 @@ class Unmatched:
     best_candidate_video_id: str | None
     best_score: float
     reason: str
+    searched: bool = True      # False: YouTube didn't answer, so the next run looks again
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,14 @@ class PlannedFolder:
         tags download log lines so one grep on a Spotify id finds them."""
         return {
             r.youtube_video_id: r.spotify.spotify_id
+            for r in self.resolved
+            if r.youtube_video_id and r.spotify
+        }
+
+    def video_by_spotify_id(self) -> dict[str, str]:
+        """`{spotify_id: youtube_video_id}`: the video each Spotify song downloads from."""
+        return {
+            r.spotify.spotify_id: r.youtube_video_id
             for r in self.resolved
             if r.youtube_video_id and r.spotify
         }

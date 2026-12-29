@@ -16,6 +16,12 @@ if [ -f "$SCRIPT_DIR/.env" ]; then
     set +a
 fi
 
+# A big run can wait up to an hour for YouTube. Keep the Mac from dozing off until this
+# process (which the exec below turns into the program) ends.
+if command -v caffeinate &>/dev/null; then
+    caffeinate -i -w $$ &
+fi
+
 if command -v uv &>/dev/null; then
     uv sync --quiet --upgrade-package yt-dlp || die "uv sync failed"
     exec uv run --quiet python -m yt_playlists "$@"

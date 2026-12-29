@@ -10,15 +10,12 @@ from rich.markup import escape
 from rich.table import Table
 
 from .archive import total_archived
+from .cleanup import CleanupReport
 from .config import PLAYLIST_NAME_COL_WIDTH
+from .failures import Failure
 from .outcomes import OutcomeReason, PlaylistOutcome
 from .tracks import PlannedFolder
 from .unavailable import UnavailableTracker
-
-_FAILED_REASON_LABEL: dict[OutcomeReason, str] = {
-    OutcomeReason.BOT_BLOCKED: "bot-blocked",
-    OutcomeReason.ERROR: "error",
-}
 
 
 def _truncate(name: str, width: int) -> str:
@@ -40,8 +37,11 @@ def render_discovered(console: Console, folders: list[PlannedFolder]) -> None:
             line += f" (Spotify: {spotify_n})"
         if yt_only_n:
             line += f" (YouTube: {yt_only_n})"
-        if f.unmatched:
-            line += f" [red]+{len(f.unmatched)} unmatched[/]"
+        unmatched_n = sum(1 for u in f.unmatched if u.searched)
+        if unmatched_n:
+            line += f" [red]+{unmatched_n} unmatched[/]"
+        if not_searched_n := len(f.unmatched) - unmatched_n:
+            line += f" [yellow]+{not_searched_n} not looked up[/]"
         if f.skipped_copies:
             line += (
                 f" [dim]({len(f.skipped_copies)} YouTube song(s) skipped — "
@@ -54,18 +54,14 @@ def render_discovered(console: Console, folders: list[PlannedFolder]) -> None:
 
 
 def _outcome_row(outcome: PlaylistOutcome, unavailable_count: int) -> str:
-    name = _truncate(outcome.name, PLAYLIST_NAME_COL_WIDTH)
+    name = f"{_truncate(outcome.name, PLAYLIST_NAME_COL_WIDTH):<{PLAYLIST_NAME_COL_WIDTH}}"
+    failed = f"{outcome.songs_failed} failed" if outcome.songs_failed else ""
     if outcome.reason is OutcomeReason.DONE:
-        return f"  [green]✓[/] {name:<{PLAYLIST_NAME_COL_WIDTH}} {outcome.songs_done:>3}"
+        return f"  [green]✓[/] {name} {outcome.songs_done:>3}" + (f" [yellow]+{failed}[/]" if failed else "")
     if outcome.reason is OutcomeReason.EMPTY:
-        label = (
-            f"{unavailable_count} unavailable"
-            if unavailable_count
-            else "skipped (all failed)"
-        )
-        return f"  [dim]•[/] {name:<{PLAYLIST_NAME_COL_WIDTH}} [dim]{label}[/]"
-    label = _FAILED_REASON_LABEL.get(outcome.reason, "fail")
-    return f"  [red]✗[/] {name:<{PLAYLIST_NAME_COL_WIDTH}} [red]{label}[/]"
+        unavailable = f"{unavailable_count} unavailable" if unavailable_count else ""
+        return f"  [dim]•[/] {name} [dim]{', '.join(filter(None, (unavailable, failed)))}[/]"
+    return f"  [red]✗[/] {name} [red]{outcome.songs_done} done, {outcome.songs_left} left[/]"
 
 
 def _grep(run_log: Path, run_id: str, event: str = "") -> str:
@@ -95,17 +91,99 @@ def _render_skipped_copies(
     console.print(f"  [dim]→ which songs: {escape(_grep(run_log, run_id, 'copy-skipped'))}[/]")
 
 
+def _render_cleanup(console: Console, cleanup: CleanupReport, run_log: Path, run_id: str) -> None:
+    """What the clean-up changed in the library, so the user can follow up in their DJ apps."""
+    if cleanup.traktor_open:
+        console.print(
+            "\n[yellow]Traktor is open[/], so songs saved twice and broken artist tags were left "
+            "as they are. Close Traktor and run again to clean them up."
+        )
+        return
+    if cleanup.moved:
+        by_folder: dict[str, int] = {}
+        for double in cleanup.moved:
+            name = double.file.path.parent.name
+            by_folder[name] = by_folder.get(name, 0) + 1
+        console.print(
+            f"\n{len(cleanup.moved)} song file(s) were in a folder twice; the extra ones were "
+            f"moved to {escape(str(cleanup.holding_dir))}:"
+        )
+        for name in sorted(by_folder, key=str.lower):
+            console.print(f"  [dim]{escape(name)}: {by_folder[name]}[/]")
+        console.print(
+            "  [dim]rekordbox and Traktor show the moved files as missing; the song's other "
+            "file is still in the same folder.[/]"
+        )
+        console.print(f"  [dim]→ which ones: {escape(_grep(run_log, run_id, 'double-moved'))}[/]")
+    if cleanup.fixed:
+        console.print(
+            f"\nFixed the artist tag of {len(cleanup.fixed)} song(s), where an older version had "
+            f"put part of the title instead"
+        )
+        console.print(f"  [dim]→ which ones: {escape(_grep(run_log, run_id, 'artist-fixed'))}[/]")
+    if cleanup.failures:
+        console.print(
+            f"\n[red]{cleanup.failures} file(s) couldn't be moved or fixed[/] — "
+            f"see: {escape(_grep(run_log, run_id, '[a-z-]*-failed'))}"
+        )
+
+
+_WHY_SONGS_ARE_LEFT = {
+    Failure.REFUSED: (
+        "YouTube stopped answering. Run again later: its limit can last an hour, sometimes a day."
+    ),
+    Failure.NO_CONNECTION: "The internet connection didn't come back. Run again when it works.",
+    Failure.UNCLEAR: (
+        "Song after song failed, so the downloader itself probably needs fixing. Check that deno is "
+        "installed (brew install deno), then run again, which also updates yt-dlp."
+    ),
+}
+
+
+def render_unread_playlists(console: Console, urls: list[str], run_log: Path, run_id: str) -> None:
+    if not urls:
+        return
+    console.print(f"\n[yellow]{len(urls)} YouTube playlist(s) couldn't be read[/] this time:")
+    for url in urls:
+        console.print(f"  [dim]{escape(url)}[/]")
+    console.print(f"  [dim]→ why: {escape(_grep(run_log, run_id, 'scan-failed'))}[/]")
+
+
+def render_unfinished(
+    console: Console, outcomes: list[PlaylistOutcome], unread_playlists: list[str], run_log: Path, run_id: str
+) -> None:
+    """What the next run has to pick up."""
+    render_unread_playlists(console, unread_playlists, run_log, run_id)
+    ytdlp_errors = _grep(run_log, run_id, "ytdlp")
+    if failed := sum(o.songs_failed for o in outcomes):
+        console.print(f"\n[yellow]{failed} song(s) failed[/] this time. The next run tries them again.")
+        console.print(f"  [dim]→ why: {escape(ytdlp_errors)}[/]")
+    for outcome in outcomes:
+        if outcome.reason is OutcomeReason.ERROR:
+            console.print(
+                f"\n[bold red]{escape(outcome.name)} ended early[/] with {outcome.songs_left} song(s) still to "
+                f"download. Is the disk full, or the folder locked?"
+            )
+            console.print(f"  [dim]→ why: {escape(_grep(run_log, run_id, 'download-crashed'))}[/]")
+    for failure, why in _WHY_SONGS_ARE_LEFT.items():
+        if left := sum(o.songs_left for o in outcomes if o.gave_up is failure):
+            console.print(f"\n[bold yellow]{left} song(s) are still to download.[/] {why}")
+            console.print(f"  [dim]→ why: {escape(ytdlp_errors)}[/]")
+
+
 def render_final_summary(
     console: Console,
     outcomes: list[PlaylistOutcome],
     folders: list[PlannedFolder],
     *,
+    cleanup: CleanupReport,
     archives_dir: Path,
     unavailable: UnavailableTracker,
     output_root: Path,
     unmatched_log: Path,
     run_log: Path,
     run_id: str,
+    unread_playlists: list[str],
 ) -> None:
     total_downloaded = sum(o.songs_done for o in outcomes)
     console.rule()
@@ -128,16 +206,24 @@ def render_final_summary(
     if archived:
         console.print(f"\n[dim]{archived} total songs in archive[/]")
 
-    # Unmatched Spotify tracks: surface for manual override.
-    total_unmatched = sum(len(f.unmatched) for f in folders)
+    # Songs without a file: the user can add an upload they know of by hand.
+    unmatched = [u for f in folders for u in f.unmatched]
+    total_unmatched = sum(1 for u in unmatched if u.searched)
+    not_searched = len(unmatched) - total_unmatched
+    if not_searched:
+        console.print(
+            f"\n[yellow]{not_searched} Spotify song(s) not looked up[/] — "
+            f"YouTube stopped answering. Run again later to get them."
+        )
     if total_unmatched:
         console.print(
-            f"\n[yellow]{total_unmatched} Spotify track(s) unmatched[/] — "
-            f"see {unmatched_log} to add manual overrides to "
-            f"config/spotify_overrides.toml"
+            f"\n[yellow]{total_unmatched} Spotify song(s) left out[/] — no YouTube upload is the "
+            f"right version. What came closest: {unmatched_log}\n"
+            f"  [dim]If you know a good upload, add it to a YouTube playlist with the same name.[/]"
         )
 
     _render_skipped_copies(console, folders, run_log, run_id)
+    _render_cleanup(console, cleanup, run_log, run_id)
 
     entries = unavailable.entries()
     if entries:
@@ -145,12 +231,7 @@ def render_final_summary(
         for e in entries:
             console.print(f"  [red]✗[/] [dim]{e.playlist}:[/] {e.url}")
 
-    blocked = unavailable.bot_blocked_playlists()
-    if blocked:
-        console.print("\n[bold red]Bot-block detected[/] for:")
-        for name in sorted(blocked):
-            console.print(f"  [red]✗[/] {name}")
-        console.print(f"  [dim]→ see: {escape(_grep(run_log, run_id))}[/]")
+    render_unfinished(console, outcomes, unread_playlists, run_log, run_id)
 
     console.print(f"\n[dim]Files saved to: {output_root}[/]")
     console.print(f"[dim]Everything this run did: {escape(_grep(run_log, run_id))}[/]")
