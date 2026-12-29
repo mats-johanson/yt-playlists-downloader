@@ -1,4 +1,4 @@
-"""Persistent map of `youtube_video_id → user-discovery date`.
+"""Persistent map of `video_id → user-discovery date`.
 
 Powers the `--sync-traktor-dates` feature: sort Traktor's Imported column
 by the date the USER added the track to their playlist (not the date
@@ -8,7 +8,7 @@ Two sources contribute:
 
 - **Spotify**: each playlist_item response includes `added_at` (ISO-8601 of
   exactly when the user added the track to that playlist). We capture it
-  during discovery and persist by `youtube_video_id` after resolve.
+  during discovery and persist by `video_id` after resolve.
 - **YouTube**: yt-dlp's extract_flat doesn't surface a true "added-to-playlist"
   date for user playlists, so we synthesize one from `playlist_index`:
   for a playlist scanned today with N items, the video at position k gets

@@ -10,7 +10,7 @@ JSON shape:
   "version": 1,
   "entries": {
     "<spotify_track_id>": {
-      "video_id": "<youtube_video_id>",
+      "video_id": "<video_id>",
       "match_score": 89.4,
       "match_reason": "matched",
       "spotify": { ... SpotifyTrackMeta ... }
@@ -67,7 +67,7 @@ class MatchCache:
         spotify_data = entry.get("spotify")
         spotify = SpotifyTrackMeta(**spotify_data) if spotify_data else None
         return ResolvedTrack(
-            youtube_video_id=entry["video_id"],
+            video_id=entry["video_id"],
             spotify=spotify,
             match_score=entry.get("match_score"),
             match_reason=entry.get("match_reason"),
@@ -77,7 +77,7 @@ class MatchCache:
         if not resolved.spotify:
             return
         entry = {
-            "video_id": resolved.youtube_video_id,
+            "video_id": resolved.video_id,
             "match_score": resolved.match_score,
             "match_reason": resolved.match_reason,
             "spotify": dataclasses.asdict(resolved.spotify),

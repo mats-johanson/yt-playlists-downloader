@@ -1,4 +1,4 @@
-"""Persistent `{mp3_path: youtube_video_id}` cache.
+"""Persistent `{mp3_path: video_id}` cache.
 
 Cuts the cost of the Traktor sync step. Without it, every sync re-walks every
 MP3 with ffprobe to extract its `purl` ID3 tag — ~3 minutes for 1000+ files.

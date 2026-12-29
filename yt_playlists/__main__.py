@@ -175,7 +175,7 @@ def _backfill_dates(
             if cached is None:
                 skipped_no_cache += 1
                 continue
-            items.append((cached.youtube_video_id, added_at, dpl.source_label))
+            items.append((cached.video_id, added_at, dpl.source_label))
     written = discovery_dates.record_many(items)
 
     console.print()

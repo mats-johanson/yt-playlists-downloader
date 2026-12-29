@@ -27,12 +27,12 @@ from dataclasses import replace
 from .matcher import is_same_recording
 from .sources import DiscoveredPlaylist
 from .tracks import (
+    Candidate,
     PlannedFolder,
     ResolvedTrack,
     SkippedCopy,
     SpotifyTrackMeta,
     Unmatched,
-    YtCandidate,
 )
 
 
@@ -96,15 +96,15 @@ def _downloadable_spotify_songs(
     return [
         r.spotify
         for r in folder.resolved
-        if r.spotify is not None and not is_known_dead(r.youtube_video_id)
+        if r.spotify is not None and not is_known_dead(r.video_id)
     ]
 
 
 def _split_off_spotify_copies(
-    videos: list[YtCandidate], spotify_songs: list[SpotifyTrackMeta]
-) -> tuple[list[YtCandidate], list[SkippedCopy]]:
+    videos: list[Candidate], spotify_songs: list[SpotifyTrackMeta]
+) -> tuple[list[Candidate], list[SkippedCopy]]:
     """Return (videos to download, videos that copy one of `spotify_songs`)."""
-    kept: list[YtCandidate] = []
+    kept: list[Candidate] = []
     copies: list[SkippedCopy] = []
     for video in videos:
         song = next((s for s in spotify_songs if is_same_recording(s, video)), None)
@@ -115,8 +115,8 @@ def _split_off_spotify_copies(
     return kept, copies
 
 
-def _youtube_direct(video: YtCandidate) -> ResolvedTrack:
-    return ResolvedTrack(youtube_video_id=video.video_id, spotify=None, match_reason="youtube-direct")
+def _youtube_direct(video: Candidate) -> ResolvedTrack:
+    return ResolvedTrack(video_id=video.video_id, spotify=None, match_reason="youtube-direct")
 
 
 def _absorb(
@@ -157,14 +157,14 @@ def _dedup_merge(
 ) -> list[ResolvedTrack]:
     """Dedup by video_id. Spotify-meta entries win over no-meta on conflict."""
     by_id: OrderedDict[str, ResolvedTrack] = OrderedDict(
-        (r.youtube_video_id, r) for r in existing
+        (r.video_id, r) for r in existing
     )
     for r in incoming:
-        prev = by_id.get(r.youtube_video_id)
+        prev = by_id.get(r.video_id)
         if prev is None:
-            by_id[r.youtube_video_id] = r
+            by_id[r.video_id] = r
             continue
         # Conflict: Spotify wins on metadata.
         if prev.spotify is None and r.spotify is not None:
-            by_id[r.youtube_video_id] = replace(prev, spotify=r.spotify)
+            by_id[r.video_id] = replace(prev, spotify=r.spotify)
     return list(by_id.values())

@@ -12,11 +12,11 @@ from yt_playlists.archive import archive_path
 from yt_playlists.cleanup import CleanupReport, apply_cleanup, holding_folder, plan_cleanup
 from yt_playlists.summary import _render_cleanup
 from yt_playlists.tracks import (
+    Candidate,
     PlannedFolder,
     ResolvedTrack,
     SkippedCopy,
     SpotifyTrackMeta,
-    YtCandidate,
 )
 from yt_playlists.traktor_playlists import path_key
 
@@ -60,7 +60,7 @@ def library(tmp_path):
             ResolvedTrack("v1", spotify=_meta("s1", "Philth", "Submarine - Original Mix")),
             ResolvedTrack("v2", spotify=_meta("s2", "Special Request", "Bunker - Remix")),
         ],
-        skipped_copies=[SkippedCopy(video=YtCandidate(video_id="c2", title="Bunker (Remix)"),
+        skipped_copies=[SkippedCopy(video=Candidate(video_id="c2", title="Bunker (Remix)"),
                                     spotify=_meta("s2", "Special Request", "Bunker - Remix"))],
     )
     archives = tmp_path / "archives"

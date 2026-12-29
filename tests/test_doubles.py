@@ -5,11 +5,11 @@ from pathlib import Path
 from yt_playlists.doubles import Double, Why, find_doubles, move_out
 from yt_playlists.local_files import LocalFile
 from yt_playlists.tracks import (
+    Candidate,
     PlannedFolder,
     ResolvedTrack,
     SkippedCopy,
     SpotifyTrackMeta,
-    YtCandidate,
 )
 
 LIB = Path("/lib/DnB")
@@ -26,7 +26,7 @@ def _folder(songs, copies=()):
         folder_name="DnB", archive_id="spotify:x",
         resolved=[ResolvedTrack(video, spotify=_meta(sid)) for sid, video in songs.items()],
         skipped_copies=[
-            SkippedCopy(video=YtCandidate(video_id=video, title="T"), spotify=_meta(sid))
+            SkippedCopy(video=Candidate(video_id=video, title="T"), spotify=_meta(sid))
             for video, sid in copies
         ],
     )
@@ -39,7 +39,7 @@ def _file(name, video, duration_s=300.0):
 def _find(folder, files, *, in_traktor=(), names=None):
     return find_doubles(
         folder, files,
-        file_names=names or {r.youtube_video_id: "A - T.mp3" for r in folder.resolved},
+        file_names=names or {r.video_id: "A - T.mp3" for r in folder.resolved},
         in_traktor_playlist=lambda f: f.path.name in in_traktor,
     )
 

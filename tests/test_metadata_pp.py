@@ -96,11 +96,11 @@ def test_planned_folder_info_overrides_flattens_spotify_meta():
         archive_id="cool-id",
         resolved=[
             ResolvedTrack(
-                youtube_video_id="v1",
+                video_id="v1",
                 spotify=_meta(title="Glue", artist="Bicep", album="Bicep"),
             ),
             ResolvedTrack(
-                youtube_video_id="v2",
+                video_id="v2",
                 spotify=_meta(release_date="2018"),
             ),
         ],
@@ -120,8 +120,8 @@ def test_planned_folder_info_overrides_skips_youtube_only_tracks():
         folder_name="MyYT",
         archive_id="yt-id",
         resolved=[
-            ResolvedTrack(youtube_video_id="v1", spotify=None),  # YT-only
-            ResolvedTrack(youtube_video_id="v2", spotify=_meta()),  # Spotify
+            ResolvedTrack(video_id="v1", spotify=None),  # YT-only
+            ResolvedTrack(video_id="v2", spotify=_meta()),  # Spotify
         ],
     )
     overrides = folder.info_overrides()
@@ -133,7 +133,7 @@ def test_planned_folder_info_overrides_ignores_bad_release_year():
     folder = PlannedFolder(
         folder_name="Cool",
         archive_id="cool-id",
-        resolved=[ResolvedTrack(youtube_video_id="v", spotify=_meta(release_date="bogus"))],
+        resolved=[ResolvedTrack(video_id="v", spotify=_meta(release_date="bogus"))],
     )
     overrides = folder.info_overrides()
     assert "release_year" not in overrides["v"]
@@ -147,7 +147,7 @@ def test_pipeline_planned_folder_through_metadata_pp():
         folder_name="Suvepäev",
         archive_id="sp",
         resolved=[ResolvedTrack(
-            youtube_video_id="liemvid",
+            video_id="liemvid",
             spotify=_meta(
                 title="If Only I Could - Liem Remix",
                 artist="Fusion Groove Orchestra, Steve Lucas, Liem",

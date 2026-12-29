@@ -8,7 +8,7 @@ from yt_playlists.matcher import (
     strip_for_search,
     title_similarity,
 )
-from yt_playlists.tracks import ResolvedTrack, SpotifyTrackMeta, Unmatched, YtCandidate
+from yt_playlists.tracks import Candidate, ResolvedTrack, SpotifyTrackMeta, Unmatched
 
 
 def _track(**kw):
@@ -27,7 +27,7 @@ def _track(**kw):
 
 
 def _video(title, *, uploader="Some Channel", duration_s=270.0):
-    return YtCandidate(video_id="v", title=title, uploader=uploader, duration_s=duration_s)
+    return Candidate(video_id="v", title=title, uploader=uploader, duration_s=duration_s)
 
 
 def test_strip_for_search_drops_parentheticals_and_dash_suffix():
@@ -61,26 +61,26 @@ def test_search_queries_are_not_repeated_for_a_plain_title():
 
 def test_artist_similarity_exact():
     t = _track()
-    c = YtCandidate(video_id="x", title="Glue (Official Audio)", uploader="Bicep", duration_s=270)
+    c = Candidate(video_id="x", title="Glue (Official Audio)", uploader="Bicep", duration_s=270)
     assert artist_similarity(t, c) > 0.0
 
 
 def test_title_similarity_handles_accents():
     t = _track(title="Déjà Vu")
-    c = YtCandidate(video_id="x", title="deja vu official audio", uploader="X", duration_s=200)
+    c = Candidate(video_id="x", title="deja vu official audio", uploader="X", duration_s=200)
     assert title_similarity(t, c) > 0.3
 
 
 def test_forbidden_penalty_hits_live_when_studio():
     t = _track(title="Glue")
-    c = YtCandidate(video_id="x", title="Bicep Glue Live at Boiler Room", uploader="Boiler Room", duration_s=270)
+    c = Candidate(video_id="x", title="Bicep Glue Live at Boiler Room", uploader="Boiler Room", duration_s=270)
     p = forbidden_penalty(t, c)
     assert p > 0
 
 
 def test_forbidden_penalty_skips_live_when_already_in_track():
     t = _track(title="Glue (Live)")
-    c = YtCandidate(video_id="x", title="Bicep Glue (Live at Boiler Room)", uploader="Boiler Room", duration_s=270)
+    c = Candidate(video_id="x", title="Bicep Glue (Live at Boiler Room)", uploader="Boiler Room", duration_s=270)
     p = forbidden_penalty(t, c)
     assert p == 0
 
@@ -88,8 +88,8 @@ def test_forbidden_penalty_skips_live_when_already_in_track():
 def test_score_picks_higher_artist_match():
     t = _track()
     cands = [
-        YtCandidate(video_id="wrong", title="Glue Cover by John", uploader="John", duration_s=270),
-        YtCandidate(video_id="right", title="Bicep - Glue", uploader="BicepVEVO", duration_s=270),
+        Candidate(video_id="wrong", title="Glue Cover by John", uploader="John", duration_s=270),
+        Candidate(video_id="right", title="Bicep - Glue", uploader="BicepVEVO", duration_s=270),
     ]
     best, _ = score(t, cands)
     assert best is not None
@@ -99,7 +99,7 @@ def test_score_picks_higher_artist_match():
 def test_score_rejects_when_no_artist_match():
     t = _track()
     cands = [
-        YtCandidate(video_id="w1", title="Random Song", uploader="Random", duration_s=270),
+        Candidate(video_id="w1", title="Random Song", uploader="Random", duration_s=270),
     ]
     best, _ = score(t, cands)
     assert best is None
@@ -266,11 +266,11 @@ def test_recording_code_hit_about_something_else_is_ignored():
 
 def test_other_version_is_used_only_when_no_search_finds_the_exact_one():
     t = _track(title="Archangel", artist="Burial", duration_ms=240_000)
-    rework = YtCandidate("rework", "Burial - Archangel (Uppermost Rework)", duration_s=240)
-    exact = YtCandidate("exact", "Archangel", uploader="Burial - Topic", duration_s=241)
+    rework = Candidate("rework", "Burial - Archangel (Uppermost Rework)", duration_s=240)
+    exact = Candidate("exact", "Archangel", uploader="Burial - Topic", duration_s=241)
     first, second = build_search_queries(t)
-    assert resolve(t, _FakeSearch({first: [rework], second: [exact]})).youtube_video_id == "exact"
-    assert resolve(t, _FakeSearch({first: [rework]})).youtube_video_id == "rework"
+    assert resolve(t, _FakeSearch({first: [rework], second: [exact]})).video_id == "exact"
+    assert resolve(t, _FakeSearch({first: [rework]})).video_id == "rework"
 
 
 def test_exact_upload_ends_the_search():
@@ -301,8 +301,8 @@ def test_unmatched_says_what_was_wrong_with_the_closest_upload():
 
 def test_closest_upload_is_the_right_song_before_a_better_scoring_other_one():
     t = _track(title="Submarine - Original Mix", artist="Philth", duration_ms=337_000)
-    other = YtCandidate("other", "Regrets (Original Mix)", uploader="Philth - Topic", duration_s=337)
-    vip = YtCandidate("vip", "Submarine", uploader="Someone", duration_s=130)
+    other = Candidate("other", "Regrets (Original Mix)", uploader="Philth - Topic", duration_s=337)
+    vip = Candidate("vip", "Submarine", uploader="Someone", duration_s=130)
     result = resolve(t, lambda q, n: [other, vip])
     assert result.best_candidate_video_id == "vip"
 
@@ -312,11 +312,11 @@ def test_resolve_uses_fixture_search_fn():
     def fake_search(query, n):
         assert "Bicep" in query and "Glue" in query
         return [
-            YtCandidate(video_id="right", title="Bicep - Glue", uploader="BicepVEVO", duration_s=270),
+            Candidate(video_id="right", title="Bicep - Glue", uploader="BicepVEVO", duration_s=270),
         ]
     result = resolve(t, fake_search)
     assert isinstance(result, ResolvedTrack)
-    assert result.youtube_video_id == "right"
+    assert result.video_id == "right"
     assert result.spotify is t
 
 

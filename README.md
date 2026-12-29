@@ -87,7 +87,7 @@ for one that YouTube does have is adding the video to a YouTube playlist with th
 a line into `config/spotify_overrides.toml`:
 
 ```toml
-# <spotify_track_id> = "<youtube_video_id>"
+# <spotify_track_id> = "<video_id>"
 "3n3Ppam7vgaVa1iaRUc9Lp" = "dQw4w9WgXcQ"
 ```
 

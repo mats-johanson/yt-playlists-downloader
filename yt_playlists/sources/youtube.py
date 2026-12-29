@@ -10,7 +10,7 @@ from yt_dlp import YoutubeDL
 from ..archive import sanitize_name
 from ..backoff import Backoff, NoAnswer, ask
 from ..run_log import event
-from ..tracks import UnresolvedTrack, YtCandidate
+from ..tracks import Candidate, UnresolvedTrack
 from ..ydl_logger import YDLLogger
 from . import DiscoveredPlaylist
 
@@ -88,7 +88,7 @@ class YouTubeSource:
         total = len(entries)
         tracks = [
             UnresolvedTrack(
-                youtube=YtCandidate.from_flat_entry(e),
+                youtube=Candidate.from_flat_entry(e),
                 added_at=_synth_added_at(position=idx + 1, total=total, today=self._today),
             )
             for idx, e in enumerate(entries)

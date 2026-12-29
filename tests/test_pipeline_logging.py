@@ -13,12 +13,12 @@ from yt_playlists.overrides import Overrides
 from yt_playlists.pipeline import Pipeline, _log_plan, _TrackResolver, _UnmatchedList
 from yt_playlists.sources import DiscoveredPlaylist
 from yt_playlists.tracks import (
+    Candidate,
     PlannedFolder,
     ResolvedTrack,
     SkippedCopy,
     SpotifyTrackMeta,
     UnresolvedTrack,
-    YtCandidate,
 )
 from yt_playlists.unavailable import UnavailableTracker
 
@@ -103,11 +103,11 @@ def test_song_in_several_playlists_is_looked_up_once(tmp_path, monkeypatch):
 def test_known_dead_video_is_never_matched_again(tmp_path):
     dead = tmp_path / "dead.txt"
     dead.write_text("gone\n")
-    found = [YtCandidate("gone", "Bicep - Glue", duration_s=270), YtCandidate("alive", "Bicep - Glue", duration_s=272)]
+    found = [Candidate("gone", "Bicep - Glue", duration_s=270), Candidate("alive", "Bicep - Glue", duration_s=272)]
     result = _resolver(
         tmp_path, search=lambda q, n: found, unavailable=UnavailableTracker(dead_videos_file=dead),
     ).resolve_one(_GLUE)
-    assert result.youtube_video_id == "alive"
+    assert result.video_id == "alive"
 
 
 def test_plan_lines_name_folder_counts_and_each_skipped_copy(log_lines):
@@ -117,7 +117,7 @@ def test_plan_lines_name_folder_counts_and_each_skipped_copy(log_lines):
         resolved=[ResolvedTrack("v1", spotify=_GLUE), ResolvedTrack("v2", spotify=None)],
         merge_note="youtube:Deep",
         skipped_copies=[SkippedCopy(
-            video=YtCandidate("v3", "Bicep - Glue (Official Audio)", duration_s=271), spotify=_GLUE,
+            video=Candidate("v3", "Bicep - Glue (Official Audio)", duration_s=271), spotify=_GLUE,
         )],
     )
     _log_plan(folder)

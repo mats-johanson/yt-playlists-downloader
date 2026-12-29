@@ -38,7 +38,7 @@ class MetadataPP(PostProcessor):
         overrides: dict[str, dict] | None = None,
     ):
         super().__init__(downloader)
-        # overrides: {youtube_video_id: {ydl_field: value}}
+        # overrides: {video_id: {ydl_field: value}}
         # Values are already in yt-dlp's info_dict shape; we just copy them in.
         self._overrides = overrides or {}
 

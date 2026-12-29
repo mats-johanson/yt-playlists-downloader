@@ -36,11 +36,11 @@ from .sources import DiscoveredPlaylist, Source
 from .sources.spotify_discover import SpotifySource
 from .sources.youtube import YouTubeSource
 from .tracks import (
+    Candidate,
     PlannedFolder,
     ResolvedTrack,
     SpotifyTrackMeta,
     Unmatched,
-    YtCandidate,
 )
 from .traktor_playlists import playlist_track_keys
 from .traktor_sync import is_traktor_running
@@ -146,7 +146,7 @@ class _TrackResolver:
         override_video = self._overrides.get(spotify_id)
         if override_video:
             rt = ResolvedTrack(
-                youtube_video_id=override_video,
+                video_id=override_video,
                 spotify=meta,
                 match_reason="override",
             )
@@ -157,7 +157,7 @@ class _TrackResolver:
         cached = self._cache.get(spotify_id)
         if cached is not None:
             _log_resolution(
-                meta, MatchStatus.CACHE_HIT, cached.youtube_video_id, cached.match_score, "cache"
+                meta, MatchStatus.CACHE_HIT, cached.video_id, cached.match_score, "cache"
             )
             return cached
 
@@ -171,7 +171,7 @@ class _TrackResolver:
         if isinstance(result, ResolvedTrack):
             self._cache.put(result)
             _log_resolution(
-                meta, MatchStatus.MATCHED, result.youtube_video_id,
+                meta, MatchStatus.MATCHED, result.video_id,
                 result.match_score, result.match_reason or "",
             )
         else:
@@ -182,7 +182,7 @@ class _TrackResolver:
             self._unmatched.add(result)
         return result
 
-    def _search_living(self, query: str, n: int) -> list[YtCandidate]:
+    def _search_living(self, query: str, n: int) -> list[Candidate]:
         """Search results without videos a download already found to be gone for good."""
         return [c for c in self._search(query, n) if not self._unavailable.is_known_dead(c.video_id)]
 
@@ -307,8 +307,8 @@ class Pipeline:
         items: list[tuple[str, str, str]] = []
         for dpl, resolved, _ in rebuckets:
             for r in resolved:
-                if r.youtube_video_id and r.spotify and r.spotify.added_at:
-                    items.append((r.youtube_video_id, r.spotify.added_at, dpl.source_label))
+                if r.video_id and r.spotify and r.spotify.added_at:
+                    items.append((r.video_id, r.spotify.added_at, dpl.source_label))
         if items:
             self._discovery_dates.record_many(items)
 

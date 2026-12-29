@@ -1,6 +1,6 @@
 from yt_playlists.playlist_plan import plan
 from yt_playlists.sources import DiscoveredPlaylist
-from yt_playlists.tracks import ResolvedTrack, SpotifyTrackMeta, UnresolvedTrack, YtCandidate
+from yt_playlists.tracks import Candidate, ResolvedTrack, SpotifyTrackMeta, UnresolvedTrack
 
 
 def _meta(sid="s1", artist="A", title="T", duration_ms=0):
@@ -20,12 +20,12 @@ def _spotify_dpl(folder="Cool", tracks=None):
 
 
 def _video(video_id, title=None, duration_s=None):
-    return YtCandidate(video_id=video_id, title=title or video_id, duration_s=duration_s)
+    return Candidate(video_id=video_id, title=title or video_id, duration_s=duration_s)
 
 
 def _yt_dpl(folder="Cool", videos=None):
     tracks = [
-        UnresolvedTrack(youtube=v if isinstance(v, YtCandidate) else _video(v))
+        UnresolvedTrack(youtube=v if isinstance(v, Candidate) else _video(v))
         for v in (videos or [])
     ]
     return DiscoveredPlaylist(
@@ -48,7 +48,7 @@ _GLUE_OTHER_UPLOAD = _video("glue_other_upload", "Bicep - Glue (Official Audio)"
 
 def test_single_spotify_folder():
     dpl = _spotify_dpl("Cool")
-    resolved = [ResolvedTrack(youtube_video_id="v1", spotify=_meta())]
+    resolved = [ResolvedTrack(video_id="v1", spotify=_meta())]
     result = _plan([(dpl, resolved, [])], [])
     assert len(result) == 1
     assert result[0].folder_name == "Cool"
@@ -58,7 +58,7 @@ def test_single_spotify_folder():
 
 def test_spotify_youtube_merge_with_note():
     sdpl = _spotify_dpl("Cool")
-    sresolved = [ResolvedTrack(youtube_video_id="v_spotify", spotify=_meta())]
+    sresolved = [ResolvedTrack(video_id="v_spotify", spotify=_meta())]
     ydpl = _yt_dpl("Cool", ["v_youtube"])
     result = _plan([(sdpl, sresolved, [])], [ydpl])
     assert len(result) == 1
@@ -73,7 +73,7 @@ def test_same_video_id_dedup_spotify_wins_metadata():
     # Spotify resolved video X with metadata; YouTube source ALSO contains X.
     # Result: 1 entry for X, carrying Spotify metadata.
     sdpl = _spotify_dpl("Cool")
-    sresolved = [ResolvedTrack(youtube_video_id="shared", spotify=_meta())]
+    sresolved = [ResolvedTrack(video_id="shared", spotify=_meta())]
     ydpl = _yt_dpl("Cool", ["shared"])
     result = _plan([(sdpl, sresolved, [])], [ydpl])
     folder = result[0]
@@ -86,8 +86,8 @@ def test_different_folders_stay_separate():
     b = _spotify_dpl("Deep")
     result = _plan(
         [
-            (a, [ResolvedTrack(youtube_video_id="va", spotify=_meta("sa"))], []),
-            (b, [ResolvedTrack(youtube_video_id="vb", spotify=_meta("sb"))], []),
+            (a, [ResolvedTrack(video_id="va", spotify=_meta("sa"))], []),
+            (b, [ResolvedTrack(video_id="vb", spotify=_meta("sb"))], []),
         ],
         [],
     )
@@ -99,10 +99,10 @@ def test_different_folders_stay_separate():
 
 
 def test_youtube_copy_of_spotify_song_is_skipped():
-    sresolved = [ResolvedTrack(youtube_video_id="glue_spotify_pick", spotify=_GLUE)]
+    sresolved = [ResolvedTrack(video_id="glue_spotify_pick", spotify=_GLUE)]
     ydpl = _yt_dpl("Deep", [_GLUE_OTHER_UPLOAD])
     folder = _plan([(_spotify_dpl("Deep"), sresolved, [])], [ydpl])[0]
-    assert [r.youtube_video_id for r in folder.resolved] == ["glue_spotify_pick"]
+    assert [r.video_id for r in folder.resolved] == ["glue_spotify_pick"]
     assert len(folder.skipped_copies) == 1
     assert folder.skipped_copies[0].video == _GLUE_OTHER_UPLOAD
     assert folder.skipped_copies[0].spotify == _GLUE
@@ -110,38 +110,38 @@ def test_youtube_copy_of_spotify_song_is_skipped():
 
 def test_youtube_video_that_is_the_spotify_pick_is_merged_not_counted_as_a_copy():
     # A copy is another upload of the song; the very video the Spotify song uses is the song.
-    sresolved = [ResolvedTrack(youtube_video_id="glue_other_upload", spotify=_GLUE)]
+    sresolved = [ResolvedTrack(video_id="glue_other_upload", spotify=_GLUE)]
     ydpl = _yt_dpl("Deep", [_GLUE_OTHER_UPLOAD])
     folder = _plan([(_spotify_dpl("Deep"), sresolved, [])], [ydpl])[0]
-    assert [(r.youtube_video_id, r.spotify) for r in folder.resolved] == [("glue_other_upload", _GLUE)]
+    assert [(r.video_id, r.spotify) for r in folder.resolved] == [("glue_other_upload", _GLUE)]
     assert folder.skipped_copies == []
 
 
 def test_youtube_song_not_in_spotify_playlist_is_kept():
-    sresolved = [ResolvedTrack(youtube_video_id="glue_spotify_pick", spotify=_GLUE)]
+    sresolved = [ResolvedTrack(video_id="glue_spotify_pick", spotify=_GLUE)]
     bootleg = _video("bootleg", "Bicep - Glue (Someone Bootleg)", 270)
     ydpl = _yt_dpl("Deep", [bootleg])
     folder = _plan([(_spotify_dpl("Deep"), sresolved, [])], [ydpl])[0]
-    assert {r.youtube_video_id for r in folder.resolved} == {"glue_spotify_pick", "bootleg"}
+    assert {r.video_id for r in folder.resolved} == {"glue_spotify_pick", "bootleg"}
     assert folder.skipped_copies == []
 
 
 def test_youtube_copy_is_kept_when_spotify_pick_is_dead():
     # The Spotify song's video is known to be gone, so the YouTube copy is the
     # only way the song reaches the folder.
-    sresolved = [ResolvedTrack(youtube_video_id="dead_pick", spotify=_GLUE)]
+    sresolved = [ResolvedTrack(video_id="dead_pick", spotify=_GLUE)]
     ydpl = _yt_dpl("Deep", [_GLUE_OTHER_UPLOAD])
     folder = _plan(
         [(_spotify_dpl("Deep"), sresolved, [])], [ydpl],
         is_known_dead=lambda video_id: video_id == "dead_pick",
     )[0]
-    assert "glue_other_upload" in {r.youtube_video_id for r in folder.resolved}
+    assert "glue_other_upload" in {r.video_id for r in folder.resolved}
     assert folder.skipped_copies == []
 
 
 def test_youtube_copy_is_only_skipped_within_its_own_folder():
-    sresolved = [ResolvedTrack(youtube_video_id="glue_spotify_pick", spotify=_GLUE)]
+    sresolved = [ResolvedTrack(video_id="glue_spotify_pick", spotify=_GLUE)]
     ydpl = _yt_dpl("Other", [_GLUE_OTHER_UPLOAD])
     folders = {f.folder_name: f for f in _plan([(_spotify_dpl("Deep"), sresolved, [])], [ydpl])}
-    assert [r.youtube_video_id for r in folders["Other"].resolved] == ["glue_other_upload"]
+    assert [r.video_id for r in folders["Other"].resolved] == ["glue_other_upload"]
     assert folders["Other"].skipped_copies == []

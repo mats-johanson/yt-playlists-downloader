@@ -18,7 +18,7 @@ from yt_dlp import YoutubeDL
 
 from .backoff import Backoff, NoAnswer, ask
 from .run_log import event
-from .tracks import YtCandidate
+from .tracks import Candidate
 from .ydl_logger import YDLLogger
 
 _log = logging.getLogger(__name__)
@@ -45,11 +45,11 @@ class YouTubeSearch:
     def __init__(self, backoff: Backoff):
         self._backoff = backoff
 
-    def __call__(self, query: str, n: int) -> list[YtCandidate]:
+    def __call__(self, query: str, n: int) -> list[Candidate]:
         return ask(self._backoff, query, lambda: _search_logged(query, n))
 
 
-def _search_logged(query: str, n: int) -> list[YtCandidate]:
+def _search_logged(query: str, n: int) -> list[Candidate]:
     try:
         return _search_once(query, n)
     except Exception as e:
@@ -57,13 +57,13 @@ def _search_logged(query: str, n: int) -> list[YtCandidate]:
         raise
 
 
-def _search_once(query: str, n: int) -> list[YtCandidate]:
+def _search_once(query: str, n: int) -> list[Candidate]:
     with YoutubeDL({**_SEARCH_OPTS, "logger": YDLLogger(f"search: {query}")}) as ydl:
         info = ydl.extract_info(f"ytsearch{n}:{query}", download=False)
     if info is None:
         raise NoAnswer("YouTube sent an empty reply")
     return [
-        YtCandidate.from_flat_entry(entry)
+        Candidate.from_flat_entry(entry)
         for entry in info.get("entries") or []
         if entry and entry.get("id")
     ]

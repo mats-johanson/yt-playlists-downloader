@@ -25,7 +25,7 @@ def test_get_returns_none_for_missing(tmp_path: Path):
 def test_put_then_get_round_trips_full_snapshot(tmp_path: Path):
     c = MatchCache(tmp_path / "cache.json")
     r = ResolvedTrack(
-        youtube_video_id="vid123",
+        video_id="vid123",
         spotify=_meta("xyz"),
         match_score=88.0,
         match_reason="matched",
@@ -33,7 +33,7 @@ def test_put_then_get_round_trips_full_snapshot(tmp_path: Path):
     c.put(r)
     out = c.get("xyz")
     assert out is not None
-    assert out.youtube_video_id == "vid123"
+    assert out.video_id == "vid123"
     assert out.match_score == 88.0
     assert out.spotify is not None
     assert out.spotify.artist == "Bicep"
@@ -43,7 +43,7 @@ def test_put_then_get_round_trips_full_snapshot(tmp_path: Path):
 def test_persisted_across_instances(tmp_path: Path):
     p = tmp_path / "cache.json"
     c1 = MatchCache(p)
-    c1.put(ResolvedTrack(youtube_video_id="v1", spotify=_meta("k1")))
+    c1.put(ResolvedTrack(video_id="v1", spotify=_meta("k1")))
     c2 = MatchCache(p)
     assert c2.get("k1") is not None
 
@@ -51,7 +51,7 @@ def test_persisted_across_instances(tmp_path: Path):
 def test_evict_removes_entry(tmp_path: Path):
     p = tmp_path / "cache.json"
     c = MatchCache(p)
-    c.put(ResolvedTrack(youtube_video_id="v1", spotify=_meta("k1")))
+    c.put(ResolvedTrack(video_id="v1", spotify=_meta("k1")))
     c.evict("k1")
     assert c.get("k1") is None
 

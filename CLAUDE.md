@@ -75,7 +75,7 @@ uv run --env-file .env python diagnose_resolve.py [--doubles]
 - `yt_search.py` — `YouTubeSearch`: `ytsearchN:` via yt-dlp with `extract_flat="in_playlist"` for performance, shared by all matcher workers. An empty list means YouTube has nothing; `NoAnswer` means it didn't answer
 - `match_cache.py` — JSON cache with `version` envelope + atomic incremental writes + full SpotifyTrackMeta snapshots
 - `overrides.py` — `spotify_overrides.toml` reader, checked BEFORE cache + matcher
-- `tracks.py` — `YtCandidate` (+ `from_flat_entry`, shared by search and playlist scan), `SpotifyTrackMeta`, `UnresolvedTrack`, `ResolvedTrack`, `Unmatched` (`searched=False`: YouTube didn't answer), `SkippedCopy`, `PlannedFolder`
+- `tracks.py` — `Candidate` (+ `from_flat_entry`, shared by search and playlist scan), `SpotifyTrackMeta`, `UnresolvedTrack`, `ResolvedTrack`, `Unmatched` (`searched=False`: YouTube didn't answer), `SkippedCopy`, `PlannedFolder`
 - `outcomes.py` — `OutcomeReason` (`DONE`/`EMPTY`/`GAVE_UP`/`STOPPED`/`ERROR`), `PlaylistOutcome` (+ `songs_left`, `songs_failed`, `gave_up`)
 - `failures.py` — `Failure` (`REFUSED`/`NO_CONNECTION`/`VIDEO`/`UNCLEAR`) and `failure_in()`: the one place that reads yt-dlp's wording to tell why something wasn't sent
 - `backoff.py` — `Backoff.turn()` (shared waiting, see Waiting for YouTube), `Tries` (how often one song is asked for), `ask()` for searches and playlists, `NoAnswer` / `GaveUp` / `Stopped`

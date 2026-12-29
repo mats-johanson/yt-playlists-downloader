@@ -103,7 +103,7 @@ class Downloader:
         whole yt-dlp run when nothing is new.
         """
         archived = read_archive(self._archive_for(folder))
-        all_video_ids = [r.youtube_video_id for r in folder.resolved if r.youtube_video_id]
+        all_video_ids = [r.video_id for r in folder.resolved if r.video_id]
         not_yet_downloaded = filter_new(all_video_ids, archived)
         known_dead = {v for v in not_yet_downloaded if self._unavailable.is_known_dead(v)}
         spotify_by_video = folder.spotify_id_by_video()
@@ -127,7 +127,7 @@ class Downloader:
         again, and never re-resolve to a working candidate. Eviction lets the
         next run go back through the matcher for a fresh winner.
         """
-        attempted = {r.youtube_video_id for r in folder.resolved if r.youtube_video_id}
+        attempted = {r.video_id for r in folder.resolved if r.video_id}
         if not attempted:
             return
         dead_urls = {
